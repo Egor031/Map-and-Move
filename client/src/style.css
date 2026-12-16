@@ -1,0 +1,71 @@
+:root {
+  color-scheme: dark;
+  background: #000;
+  color: #e8ebee;
+  font: 16px/1.5 system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+}
+
+.tabletop {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+}
+
+.table-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 1rem;
+  padding: 0.65rem clamp(1rem, 3vw, 2rem);
+  background: #181a1d;
+  border-bottom: 1px solid #34383e;
+}
+
+.table-header h1 {
+  margin: 0;
+  font-size: 1.125rem;
+  letter-spacing: 0.05em;
+}
+
+.table-role,
+.scene-name {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.table-role {
+  color: #b6bec7;
+}
+
+.scene-name {
+  margin-inline-start: auto;
+}
+
+.map {
+  display: grid;
+  place-items: center;
+  background: #000;
+}
+
+.scene-image {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: contain;
+}
+
+.map-message {
+  margin: 1rem;
+  padding: 0.6rem 1rem;
+  border: 1px solid #34383e;
+  border-radius: 0.5rem;
+  background: #181a1d;
+  color: #e8ebee;
+  text-align: center;
+}
