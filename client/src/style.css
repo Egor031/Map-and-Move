@@ -33,7 +33,8 @@ body {
 }
 
 .table-role,
-.scene-name {
+.scene-name,
+.command-error {
   margin: 0;
   font-size: 0.875rem;
 }
@@ -46,18 +47,71 @@ body {
   margin-inline-start: auto;
 }
 
+.command-error {
+  color: #ffbaba;
+}
+
+.table-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+}
+
+.with-players {
+  grid-template-columns: minmax(0, 1fr) clamp(13rem, 24vw, 18rem);
+}
+
 .map {
+  container-type: size;
   display: grid;
   place-items: center;
   background: #000;
+  overflow: hidden;
+}
+
+.scene-frame {
+  position: relative;
+  width: min(100cqw, calc(100cqh * var(--map-ratio)));
+  aspect-ratio: var(--map-ratio);
+  user-select: none;
 }
 
 .scene-image {
+  display: block;
   width: 100%;
   height: 100%;
-  min-width: 0;
-  min-height: 0;
-  object-fit: contain;
+}
+
+.scene-token {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border: 2px solid #dfe5e7;
+  border-radius: 999px;
+  background: #181a1d;
+  box-shadow: 0 2px 6px #000b;
+  padding: 0.25rem 0.55rem;
+  color: #e8ebee;
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+.own-token {
+  z-index: 1;
+  border-color: #a7dfca;
+  background: #173a32;
+}
+
+.scene-token[data-draggable="true"] {
+  cursor: grab;
+  touch-action: none;
+}
+
+.scene-token[data-draggable="true"]:hover {
+  border-color: #fff;
+}
+
+.scene-token[data-draggable="true"]:active {
+  cursor: grabbing;
 }
 
 .map-message {
@@ -68,4 +122,69 @@ body {
   background: #181a1d;
   color: #e8ebee;
   text-align: center;
+}
+
+.players {
+  overflow: auto;
+  padding: 1rem;
+  border-inline-start: 1px solid #34383e;
+  background: #181a1d;
+}
+
+.players h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.players p {
+  margin: 0.4rem 0 0;
+  color: #b6bec7;
+  font-size: 0.875rem;
+}
+
+.player-list {
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.player-list li {
+  padding: 0.6rem 0;
+  border-top: 1px solid #34383e;
+}
+
+.player-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.2rem 0.5rem;
+}
+
+.player-heading small {
+  color: #b6bec7;
+}
+
+.players select {
+  width: 100%;
+  margin-top: 0.4rem;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid #535962;
+  border-radius: 0.3rem;
+  background: #24282c;
+  font: inherit;
+  font-size: 0.875rem;
+}
+
+@media (max-width: 42rem) {
+  .with-players {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+
+  .players {
+    max-height: 11rem;
+    border-block-start: 1px solid #34383e;
+    border-inline-start: 0;
+  }
 }
