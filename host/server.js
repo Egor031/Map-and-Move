@@ -3,12 +3,17 @@ import staticFiles from '@fastify/static';
 import Fastify from 'fastify';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { isIPv4 } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
 
-const address = '127.0.0.1';
+const loopback = '127.0.0.1';
 const playerPort = 3000;
 const masterPort = 3001;
+const playerIp = process.env.MM_PLAYER_IP;
+if (playerIp !== undefined && (!isIPv4(playerIp) || playerIp === '0.0.0.0')) {
+  throw new Error('MM_PLAYER_IP must be a specific IPv4 address (0.0.0.0 is not allowed)');
+}
 
 const clientAssets = fileURLToPath(new URL('../dist/client/assets/', import.meta.url));
 const clientIndex = new URL('../dist/client/index.html', import.meta.url);
@@ -122,9 +127,9 @@ function invalidFetchSite(headers) {
   return fetchSite !== undefined && fetchSite !== 'same-origin' && fetchSite !== 'none';
 }
 
-function createEntrance({ port, role, index, background }) {
+function createEntrance({ hostname, port, role, index, background }) {
   const app = Fastify();
-  const authority = `localhost:${port}`;
+  const authority = `${hostname}:${port}`;
   const origin = `http://${authority}`;
 
   // Browsers share localhost cookies across ports. Keep tokens scoped to each entrance.
@@ -243,21 +248,21 @@ function createEntrance({ port, role, index, background }) {
     });
   }, { prefix: '/api' });
 
-  return { app, io };
+  return { app, io, origin };
 }
 
 const [index, background] = await Promise.all([readFile(clientIndex), readFile(backgroundFile)]);
-const player = createEntrance({ port: playerPort, role: 'player', index, background });
-const master = createEntrance({ port: masterPort, role: 'master', index, background });
+const player = createEntrance({ hostname: playerIp ?? 'localhost', port: playerPort, role: 'player', index, background });
+const master = createEntrance({ hostname: 'localhost', port: masterPort, role: 'master', index, background });
 entrances.push(player, master);
 
 try {
-  await player.app.listen({ host: address, port: playerPort });
-  await master.app.listen({ host: address, port: masterPort });
+  await player.app.listen({ host: playerIp ?? loopback, port: playerPort });
+  await master.app.listen({ host: loopback, port: masterPort });
 } catch (error) {
   await Promise.all([player.app.close(), master.app.close()]);
   throw error;
 }
 
-console.log(`Player: http://localhost:${playerPort}`);
-console.log(`Master: http://localhost:${masterPort}`);
+console.log(`Player: ${player.origin}`);
+console.log(`Master: ${master.origin}`);

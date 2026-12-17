@@ -225,9 +225,12 @@ function App() {
       return;
     }
 
+    // getRandomValues is available over the player's HTTP connection.
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const id = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
     setPending('ack');
     setError(undefined);
-    socket.timeout(5000).emit('command', { id: crypto.randomUUID(), ...action }, (timeout, result) => {
+    socket.timeout(5000).emit('command', { id, ...action }, (timeout, result) => {
       if (timeout) {
         setPending(null);
         if (socket.connected) {
