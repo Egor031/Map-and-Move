@@ -1,140 +1,65 @@
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { io, type Socket } from 'socket.io-client';
+import { SceneEditor } from './scene-editor';
+import { SceneMap, type Calibration, type Position, type Scene, type Token } from './scene-map';
 import './style.css';
 
-// Scene positions and dimensions are in feet.
-type Position = { x: number; y: number };
-type Token = Position & { id: string; name: string };
 type Player = { id: string; name: string; connected: boolean; tokenId: string | null };
-type Scene = {
-  name: string;
-  backgroundUrl: string;
-  width: number;
-  height: number;
-  tokens: Token[];
-};
 type Snapshot = { connected: true; version: number } & (
-  | { scene: Scene; players: Player[] }
+  | { scene: Scene; players: Player[]; editingSceneId: string | null }
   | { assignment: 'pending' }
   | { assignment: 'assigned'; tokenId: string; scene: Scene }
 );
 type View = { status: 'connecting' | 'offline' | 'ready'; snapshot?: Snapshot };
 type Action =
   | { type: 'assign'; playerId: string; tokenId: string }
+  | { type: 'enter-edit' | 'exit-edit'; sceneId: string }
   | ({ type: 'move'; tokenId: string } & Position);
 type CommandResult = { ok: true; version: number } | { ok: false; error: string };
 type TableSocket = Socket<{ snapshot: (snapshot: Snapshot) => void }, {
   command: (command: Action & { id: string }, respond: (result: CommandResult) => void) => void;
 }>;
-type Drag = {
-  pointerId: number;
-  token: Token;
-  clientX: number;
-  clientY: number;
-};
 
-function dragPosition(event: PointerEvent<HTMLDivElement>, drag: Drag, scene: Scene): Position {
-  const { width, height } = event.currentTarget.getBoundingClientRect();
-  const { x, y } = drag.token;
-  if (width === 0 || height === 0) {
-    return { x, y };
-  }
-
-  return {
-    x: Math.max(0, Math.min(scene.width, x + (event.clientX - drag.clientX) * scene.width / width)),
-    y: Math.max(0, Math.min(scene.height, y + (event.clientY - drag.clientY) * scene.height / height)),
-  };
-}
-
-function SceneMap({ scene, tokenId, busy, onMove }: {
+function SceneCatalog({ scene, disabled, onEdit }: {
   scene: Scene;
-  tokenId?: string;
-  busy: boolean;
-  onMove: (tokenId: string, position: Position) => void;
+  disabled: boolean;
+  onEdit: () => void;
 }) {
-  const [unavailable, setUnavailable] = useState(false);
-  const drag = useRef<Drag | null>(null);
-  const [preview, setPreview] = useState<Position | null>(null);
-
-  function startDrag(event: PointerEvent<HTMLSpanElement>, token: Token) {
-    if (busy || token.id !== tokenId || drag.current || event.button !== 0) {
-      return;
-    }
-
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = {
-      pointerId: event.pointerId,
-      token,
-      clientX: event.clientX,
-      clientY: event.clientY,
-    };
-    setPreview(token);
-  }
-
-  function moveDrag(event: PointerEvent<HTMLDivElement>) {
-    if (drag.current?.pointerId === event.pointerId) {
-      setPreview(dragPosition(event, drag.current, scene));
-    }
-  }
-
-  function cancelDrag(event: PointerEvent<HTMLDivElement>) {
-    if (drag.current?.pointerId === event.pointerId) {
-      drag.current = null;
-      setPreview(null);
-    }
-  }
-
-  function finishDrag(event: PointerEvent<HTMLDivElement>) {
-    const active = drag.current;
-    if (active?.pointerId !== event.pointerId) {
-      return;
-    }
-
-    cancelDrag(event);
-    const position = dragPosition(event, active, scene);
-    if (position.x !== active.token.x || position.y !== active.token.y) {
-      onMove(active.token.id, position);
-    }
-  }
-
-  if (unavailable) {
-    return <p className="map-message" role="alert">Не удалось загрузить фон сцены</p>;
-  }
+  const [open, setOpen] = useState(false);
+  const entry = useRef<HTMLButtonElement>(null);
 
   return (
-    <div
-      className="scene-frame"
-      style={{ '--map-ratio': scene.width / scene.height } as CSSProperties}
-      onPointerMove={moveDrag}
-      onPointerUp={finishDrag}
-      onPointerCancel={cancelDrag}
-      onLostPointerCapture={cancelDrag}
-    >
-      <img
-        className="scene-image"
-        src={scene.backgroundUrl}
-        alt={`Карта сцены «${scene.name}»`}
-        draggable={false}
-        onError={() => setUnavailable(true)}
-      />
-      {scene.tokens.map((token) => {
-        const owned = token.id === tokenId;
-        const { x, y } = owned && preview ? preview : token;
-        return (
-          <span
-            key={token.id}
-            className={owned ? 'scene-token own-token' : 'scene-token'}
-            data-draggable={owned && !busy}
-            style={{ left: `${x / scene.width * 100}%`, top: `${y / scene.height * 100}%` }}
-            onPointerDown={(event) => startDrag(event, token)}
-          >
-            {token.name}
-          </span>
-        );
-      })}
-    </div>
+    <section className="scene-catalog" aria-labelledby="catalog-title" onKeyDown={(event) => {
+      if (event.key === 'Escape' && open) {
+        setOpen(false);
+        entry.current?.focus();
+      }
+    }}>
+      <h2 id="catalog-title">Сцены</h2>
+      <button
+        ref={entry}
+        type="button"
+        className="scene-entry"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => setOpen(!open)}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          if (!disabled) setOpen(true);
+        }}
+      >
+        {scene.name}
+      </button>
+      {open && (
+        <button type="button" className="scene-context" autoFocus disabled={disabled} onClick={() => {
+          setOpen(false);
+          onEdit();
+        }}>
+          Редактировать сцену
+        </button>
+      )}
+    </section>
   );
 }
 
@@ -148,7 +73,7 @@ function Players({ players, tokens, disabled, onAssign }: {
   const hasFreeToken = tokens.some((token) => !assignedIds.has(token.id));
 
   return (
-    <aside className="players" aria-labelledby="players-title">
+    <section className="players" aria-labelledby="players-title">
       <h2 id="players-title">Игроки</h2>
       {players.length === 0 && <p>Ожидание игроков</p>}
       <ul className="player-list">
@@ -176,8 +101,26 @@ function Players({ players, tokens, disabled, onAssign }: {
           </li>
         ))}
       </ul>
-    </aside>
+    </section>
   );
+}
+
+function commandId() {
+  // getRandomValues is available over the player's HTTP connection.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function readImage(file: File) {
+  return new Promise<{ base64: string }>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const data = String(reader.result);
+      resolve({ base64: data.slice(data.indexOf(',') + 1) });
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 }
 
 function App() {
@@ -185,6 +128,8 @@ function App() {
   const [view, setView] = useState<View>({ status: 'connecting' });
   const [pending, setPending] = useState<number | 'ack' | null>(null);
   const [error, setError] = useState<string>();
+  const [saveVersion, setSaveVersion] = useState<number>();
+  const [editorVersion, setEditorVersion] = useState(0);
 
   useEffect(() => {
     const socket: TableSocket = io({ autoConnect: false });
@@ -215,9 +160,22 @@ function App() {
   const { status, snapshot } = view;
   const scene = snapshot && 'scene' in snapshot ? snapshot.scene : undefined;
   const master = snapshot && 'players' in snapshot ? snapshot : undefined;
+  const editing = status === 'ready' && master && master.editingSceneId === master.scene.id ? master : undefined;
   const tokenId = snapshot && 'tokenId' in snapshot ? snapshot.tokenId : undefined;
   const ownToken = scene?.tokens.find((token) => token.id === tokenId);
-  const busy = pending === 'ack' || (pending !== null && pending > (snapshot?.version ?? 0));
+  const version = snapshot?.version ?? 0;
+  const busy = pending === 'ack' || (pending !== null && pending > version);
+
+  useEffect(() => {
+    if (saveVersion !== undefined && version >= saveVersion) {
+      setEditorVersion(saveVersion);
+    }
+  }, [saveVersion, version]);
+
+  function applyResult(result: CommandResult) {
+    setPending(result.ok ? result.version : null);
+    if (!result.ok) setError(result.error);
+  }
 
   function send(action: Action) {
     const socket = connection.current;
@@ -225,24 +183,42 @@ function App() {
       return;
     }
 
-    // getRandomValues is available over the player's HTTP connection.
-    const bytes = crypto.getRandomValues(new Uint8Array(16));
-    const id = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
     setPending('ack');
     setError(undefined);
-    socket.timeout(5000).emit('command', { id, ...action }, (timeout, result) => {
+    socket.timeout(5000).emit('command', { id: commandId(), ...action }, (timeout, result) => {
       if (timeout) {
         setPending(null);
         if (socket.connected) {
           setError('Хост не подтвердил действие');
         }
-      } else if (result.ok) {
-        setPending(result.version);
       } else {
-        setPending(null);
-        setError(result.error);
+        applyResult(result);
       }
     });
+  }
+
+  async function saveScene(sceneId: string, calibration: Calibration, baseRevision: string, file?: File) {
+    if (!editing || !connection.current?.connected || busy) return;
+
+    setPending('ack');
+    setError(undefined);
+    try {
+      const image = file && await readImage(file);
+      const body = JSON.stringify({ id: commandId(), sceneId, calibration, baseRevision, image });
+      const request = () => fetch('/api/scene/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(15000),
+        body,
+      });
+      const response = await request().catch(request);
+      const result: CommandResult = await response.json();
+      applyResult(result);
+      if (result.ok) setSaveVersion(result.version);
+    } catch {
+      setPending(null);
+      setError('Хост не подтвердил сохранение карты');
+    }
   }
 
   return (
@@ -254,36 +230,53 @@ function App() {
         {error && <p className="command-error" role="alert">{error}</p>}
         {scene && <p className="scene-name">{scene.name}</p>}
       </header>
-      <div className={master ? 'table-body with-players' : 'table-body'}>
-        <main className="map" aria-label="Игровая карта">
-          {status === 'connecting' && (
-            <p className="map-message" role="status">Подключение к хосту…</p>
+      {editing ? (
+        <SceneEditor
+          key={`${editing.scene.id}:${editorVersion}`}
+          scene={editing.scene}
+          busy={busy}
+          onSave={(calibration, baseRevision, image) => saveScene(editing.scene.id, calibration, baseRevision, image)}
+          onClose={() => send({ type: 'exit-edit', sceneId: editing.scene.id })}
+        />
+      ) : (
+        <div className={master ? 'table-body with-master-tools' : 'table-body'}>
+          <main className="map" aria-label="Игровая карта">
+            {status === 'connecting' && (
+              <p className="map-message" role="status">Подключение к хосту…</p>
+            )}
+            {status === 'offline' && (
+              <p className="map-message" role="alert">Связь с хостом потеряна</p>
+            )}
+            {status === 'ready' && !scene && (
+              <p className="map-message" role="status">Мастер назначает персонажа</p>
+            )}
+            {status === 'ready' && scene && (
+              <SceneMap
+                key={tokenId ?? scene.id}
+                scene={scene}
+                tokenId={tokenId}
+                busy={busy}
+                onMove={(tokenId, position) => send({ type: 'move', tokenId, ...position })}
+              />
+            )}
+          </main>
+          {master && (
+            <aside className="master-tools">
+              <SceneCatalog
+                scene={master.scene}
+                disabled={status !== 'ready' || busy}
+                onEdit={() => send({ type: 'enter-edit', sceneId: master.scene.id })}
+              />
+              <Players
+                players={master.players}
+                tokens={master.scene.tokens}
+                disabled={status !== 'ready' || busy}
+                onAssign={(playerId, tokenId) => send({ type: 'assign', playerId, tokenId })}
+              />
+            </aside>
           )}
-          {status === 'offline' && (
-            <p className="map-message" role="alert">Связь с хостом потеряна</p>
-          )}
-          {status === 'ready' && !scene && (
-            <p className="map-message" role="status">Мастер назначает персонажа</p>
-          )}
-          {status === 'ready' && scene && (
-            <SceneMap
-              key={tokenId ?? scene.backgroundUrl}
-              scene={scene}
-              tokenId={tokenId}
-              busy={busy}
-              onMove={(tokenId, position) => send({ type: 'move', tokenId, ...position })}
-            />
-          )}
-        </main>
-        {master && (
-          <Players
-            players={master.players}
-            tokens={master.scene.tokens}
-            disabled={status !== 'ready' || busy}
-            onAssign={(playerId, tokenId) => send({ type: 'assign', playerId, tokenId })}
-          />
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

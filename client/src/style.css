@@ -57,8 +57,12 @@ body {
   min-height: 0;
 }
 
-.with-players {
+.with-master-tools {
   grid-template-columns: minmax(0, 1fr) clamp(13rem, 24vw, 18rem);
+}
+
+.with-editor {
+  grid-template-columns: minmax(0, 1fr) clamp(17rem, 30vw, 22rem);
 }
 
 .map {
@@ -76,10 +80,31 @@ body {
   user-select: none;
 }
 
+.scene-artwork,
+.scene-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.scene-artwork {
+  overflow: hidden;
+}
+
 .scene-image {
-  display: block;
-  width: 100%;
-  height: 100%;
+  position: absolute;
+}
+
+.scene-grid {
+  background-image:
+    linear-gradient(to right, #f8fff576 1px, #13282270 1px 2px, transparent 2px),
+    linear-gradient(to bottom, #f8fff576 1px, #13282270 1px 2px, transparent 2px);
+}
+
+.scene-image-error {
+  position: relative;
+  width: fit-content;
+  margin-inline: auto;
 }
 
 .scene-token {
@@ -124,16 +149,66 @@ body {
   text-align: center;
 }
 
-.players {
+.master-tools,
+.scene-settings {
   overflow: auto;
   padding: 1rem;
   border-inline-start: 1px solid #34383e;
   background: #181a1d;
 }
 
-.players h2 {
+.master-tools h2,
+.scene-settings h2 {
   margin: 0;
   font-size: 1rem;
+}
+
+.scene-catalog {
+  position: relative;
+  margin-bottom: 1.15rem;
+}
+
+.scene-entry,
+.scene-context,
+.primary-button,
+.secondary-button {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid #535962;
+  border-radius: 0.3rem;
+  background: #24282c;
+  color: inherit;
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.scene-entry,
+.scene-context {
+  width: 100%;
+  margin-top: 0.4rem;
+  text-align: start;
+}
+
+.scene-entry {
+  border-color: #557368;
+}
+
+.scene-context {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  top: 100%;
+  box-shadow: 0 4px 12px #000b;
+}
+
+.primary-button {
+  border-color: #76c3a9;
+  background: #245247;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.55;
 }
 
 .players p {
@@ -176,15 +251,99 @@ body {
   font-size: 0.875rem;
 }
 
+.scene-settings form {
+  margin-top: 0.85rem;
+}
+
+.scene-settings fieldset {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.scene-settings legend {
+  width: 100%;
+  padding: 0 0 0.45rem;
+  margin-bottom: 0.65rem;
+  border-bottom: 1px solid #34383e;
+  font-size: 0.875rem;
+}
+
+.background-field,
+.calibration-field {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+  font-size: 0.8125rem;
+}
+
+.background-field input {
+  width: 100%;
+  font: inherit;
+}
+
+.background-field input::file-selector-button {
+  margin-inline-end: 0.5rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid #535962;
+  border-radius: 0.3rem;
+  background: #24282c;
+  color: inherit;
+  font: inherit;
+}
+
+.scene-settings fieldset > button,
+.scene-settings fieldset > [role="alert"] {
+  margin-top: 0.6rem;
+}
+
+.calibration-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.calibration-field input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid #535962;
+  border-radius: 0.3rem;
+  background: #24282c;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.calibration-note,
+.save-status {
+  margin: 0.75rem 0;
+  color: #b6bec7;
+  font-size: 0.8125rem;
+}
+
+.editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
 @media (max-width: 42rem) {
-  .with-players {
+  .with-master-tools,
+  .with-editor {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
   }
 
-  .players {
+  .master-tools,
+  .scene-settings {
     max-height: 11rem;
     border-block-start: 1px solid #34383e;
     border-inline-start: 0;
+  }
+
+  .scene-settings {
+    max-height: 42dvh;
   }
 }

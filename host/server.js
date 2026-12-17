@@ -4,8 +4,10 @@ import Fastify from 'fastify';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { isIPv4 } from 'node:net';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
+import { loadSceneMap, maximumSaveBodyBytes, readBackgroundUpload, readCalibration, saveSceneMap } from './scene-map.js';
 
 const loopback = '127.0.0.1';
 const playerPort = 3000;
@@ -18,11 +20,14 @@ if (playerIp !== undefined && (!isIPv4(playerIp) || playerIp === '0.0.0.0')) {
 const clientAssets = fileURLToPath(new URL('../dist/client/assets/', import.meta.url));
 const clientIndex = new URL('../dist/client/index.html', import.meta.url);
 const backgroundFile = new URL('./scenes/forest-watchtower.png', import.meta.url);
+const sceneDataDirectory = resolve(process.env.MM_SCENE_DATA_DIR || fileURLToPath(new URL('../.mm-data/', import.meta.url)));
 
 const activeScene = {
+  id: 'forest-watchtower',
   name: 'Лесная сторожевая башня',
   width: 90,
   height: 60,
+  gridSize: 5,
   tokens: [
     { id: 'scout', name: 'Разведчик', x: 32, y: 37 },
     { id: 'guard', name: 'Страж', x: 57, y: 38 },
@@ -32,6 +37,8 @@ const backgroundPaths = { master: '/scene/background', player: '/player/backgrou
 const players = new Map();
 const entrances = [];
 let version = 0;
+let pendingEditorOperation = Promise.resolve();
+let sceneMap;
 
 function snapshotFor(session) {
   const state = { connected: true, version };
@@ -39,7 +46,12 @@ function snapshotFor(session) {
     return { ...state, assignment: 'pending' };
   }
 
-  const scene = { ...activeScene, backgroundUrl: `/api${backgroundPaths[session.role]}` };
+  const scene = {
+    ...activeScene,
+    calibration: sceneMap.calibration,
+    backgroundRevision: sceneMap.revision,
+    backgroundUrl: `/api${backgroundPaths[session.role]}?revision=${sceneMap.revision}`,
+  };
   if (session.role === 'player') {
     return { ...state, assignment: 'assigned', tokenId: session.tokenId, scene };
   }
@@ -47,6 +59,7 @@ function snapshotFor(session) {
   return {
     ...state,
     scene,
+    editingSceneId: session.editingSceneId,
     players: Array.from(players.values(), (player) => ({
       id: player.id,
       name: player.name,
@@ -72,12 +85,36 @@ function isMapCoordinate(value, maximum) {
   return Number.isFinite(value) && value >= 0 && value <= maximum;
 }
 
+function enqueueEditorOperation(operation) {
+  const outcome = pendingEditorOperation.then(operation);
+  pendingEditorOperation = outcome.then(() => undefined, () => undefined);
+  return outcome;
+}
+
+function recordCommand(session, id) {
+  const result = { ok: true, version: ++version };
+  session.results.set(id, result);
+  return result;
+}
+
 function processCommand(session, command, acknowledge) {
   const reject = (error) => acknowledge({ ok: false, error });
-  if (!isIdentifier(command?.id) || !isIdentifier(command.tokenId)) {
-    return reject('Некорректная команда');
+  if (!isIdentifier(command?.id)) return reject('Некорректная команда');
+
+  if (command.type === 'enter-edit' || command.type === 'exit-edit') {
+    if (session.role !== 'master') return reject('Редактировать сцену может только мастер');
+    if (command.sceneId !== activeScene.id) return reject('Сцена не найдена');
+    return enqueueEditorOperation(() => {
+      const saved = session.results.get(command.id);
+      if (saved) return acknowledge(saved);
+
+      session.editingSceneId = command.type === 'enter-edit' ? activeScene.id : null;
+      acknowledge(recordCommand(session, command.id));
+      publishSnapshots();
+    });
   }
 
+  if (!isIdentifier(command.tokenId)) return reject('Некорректная команда');
   if (command.type === 'assign') {
     if (session.role !== 'master') return reject('Назначать токены может только мастер');
     if (!isIdentifier(command.playerId)) return reject('Некорректный игрок');
@@ -90,29 +127,32 @@ function processCommand(session, command, acknowledge) {
     return reject('Неизвестная команда');
   }
 
-  // Each session represents one participant for the lifetime of the host.
-  const saved = session.results.get(command.id);
-  if (saved) return acknowledge(saved);
+  function applyGameCommand() {
+    // Each session represents one participant for the lifetime of the host.
+    const saved = session.results.get(command.id);
+    if (saved) return acknowledge(saved);
 
-  if (command.type === 'assign') {
-    const player = players.get(command.playerId);
-    if (!player) return reject('Игрок не найден');
-    if (!activeScene.tokens.some(({ id }) => id === command.tokenId)) return reject('Токен не найден');
-    if (Array.from(players.values()).some((other) => other !== player && other.tokenId === command.tokenId)) {
-      return reject('Токен уже назначен другому игроку');
+    if (command.type === 'assign') {
+      const player = players.get(command.playerId);
+      if (!player) return reject('Игрок не найден');
+      if (!activeScene.tokens.some(({ id }) => id === command.tokenId)) return reject('Токен не найден');
+      if (Array.from(players.values()).some((other) => other !== player && other.tokenId === command.tokenId)) {
+        return reject('Токен уже назначен другому игроку');
+      }
+      player.tokenId = command.tokenId;
+    } else {
+      if (session.tokenId !== command.tokenId) return reject('Можно перемещать только свой токен');
+      const token = activeScene.tokens.find(({ id }) => id === command.tokenId);
+      token.x = command.x;
+      token.y = command.y;
     }
-    player.tokenId = command.tokenId;
-  } else {
-    if (session.tokenId !== command.tokenId) return reject('Можно перемещать только свой токен');
-    const token = activeScene.tokens.find(({ id }) => id === command.tokenId);
-    token.x = command.x;
-    token.y = command.y;
+
+    acknowledge(recordCommand(session, command.id));
+    publishSnapshots();
   }
 
-  const result = { ok: true, version: ++version };
-  session.results.set(command.id, result);
-  acknowledge(result);
-  publishSnapshots();
+  if (session.role === 'master') return enqueueEditorOperation(applyGameCommand);
+  return applyGameCommand();
 }
 
 function sourceError(headers, authority, origin) {
@@ -127,7 +167,7 @@ function invalidFetchSite(headers) {
   return fetchSite !== undefined && fetchSite !== 'same-origin' && fetchSite !== 'none';
 }
 
-function createEntrance({ hostname, port, role, index, background }) {
+function createEntrance({ hostname, port, role, index }) {
   const app = Fastify();
   const authority = `${hostname}:${port}`;
   const origin = `http://${authority}`;
@@ -203,7 +243,7 @@ function createEntrance({ hostname, port, role, index, background }) {
   app.addHook('onRequest', async (request, reply) => {
     reply.headers({
       'Cache-Control': 'no-store',
-      'Content-Security-Policy': `default-src 'self'; connect-src 'self' ws://${authority}; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; object-src 'none'`,
+      'Content-Security-Policy': `default-src 'self'; connect-src 'self' ws://${authority}; ${role === 'master' ? "img-src 'self' blob:; " : ''}base-uri 'none'; frame-ancestors 'none'; form-action 'none'; object-src 'none'`,
       'Cross-Origin-Resource-Policy': 'same-origin',
       'X-Content-Type-Options': 'nosniff',
     });
@@ -220,7 +260,7 @@ function createEntrance({ hostname, port, role, index, background }) {
     if (!getSession(request)) {
       const credential = randomBytes(32).toString('base64url');
       sessions.set(credential, {
-        id: randomUUID(), role, tokenId: null, connections: 0, results: new Map(),
+        id: randomUUID(), role, tokenId: null, connections: 0, results: new Map(), editingSceneId: null,
       });
       reply.setCookie(cookieName, credential, { path: '/', httpOnly: true, sameSite: 'strict' });
     }
@@ -244,16 +284,67 @@ function createEntrance({ hostname, port, role, index, background }) {
       if (role === 'player' && getSession(request).tokenId === null) {
         return reply.code(403).send({ error: 'Assignment required' });
       }
-      return reply.type('image/png').send(background);
+      const { revision } = request.query;
+      if (revision !== undefined && revision !== sceneMap.revision) {
+        return reply.code(404).send({ error: 'Background revision not found' });
+      }
+      return reply.type('image/png').send(sceneMap.image);
     });
+
+    if (role === 'master') {
+      api.post('/scene/save', { bodyLimit: maximumSaveBodyBytes }, async (request, reply) => {
+        const command = request.body;
+        const session = getSession(request);
+        if (!isIdentifier(command?.id) || command.sceneId !== activeScene.id) {
+          return reply.code(400).send({ ok: false, error: 'Некорректная команда' });
+        }
+
+        return enqueueEditorOperation(async () => {
+          const saved = session.results.get(command.id);
+          if (saved) return saved;
+          if (session.editingSceneId !== activeScene.id) {
+            return reply.code(403).send({ ok: false, error: 'Откройте редактор сцены' });
+          }
+
+          const calibration = readCalibration(command.calibration);
+          if (!calibration) return reply.code(400).send({ ok: false, error: 'Некорректная калибровка карты' });
+
+          const image = command.image === undefined ? undefined : readBackgroundUpload(command.image);
+          if (image === null) return reply.code(400).send({ ok: false, error: 'Некорректное изображение PNG' });
+          if (image === undefined) {
+            if (typeof command.baseRevision !== 'string') {
+              return reply.code(400).send({ ok: false, error: 'Не указана версия фона сцены' });
+            }
+            if (command.baseRevision !== sceneMap.revision) {
+              return reply.code(409).send({ ok: false, error: 'Фон сцены изменился. Откройте редактор заново' });
+            }
+          }
+
+          try {
+            sceneMap = await saveSceneMap(sceneDataDirectory, sceneMap, calibration, image);
+          } catch (error) {
+            console.error('Could not save the scene map:', error);
+            return reply.code(500).send({ ok: false, error: 'Не удалось сохранить карту' });
+          }
+          const result = recordCommand(session, command.id);
+          reply.send(result);
+          publishSnapshots();
+          return reply;
+        });
+      });
+    }
   }, { prefix: '/api' });
 
   return { app, io, origin };
 }
 
-const [index, background] = await Promise.all([readFile(clientIndex), readFile(backgroundFile)]);
-const player = createEntrance({ hostname: playerIp ?? 'localhost', port: playerPort, role: 'player', index, background });
-const master = createEntrance({ hostname: 'localhost', port: masterPort, role: 'master', index, background });
+const [index, savedSceneMap] = await Promise.all([
+  readFile(clientIndex),
+  loadSceneMap(sceneDataDirectory, backgroundFile, { x: 0, y: 0, width: activeScene.width, height: activeScene.height }),
+]);
+sceneMap = savedSceneMap;
+const player = createEntrance({ hostname: playerIp ?? 'localhost', port: playerPort, role: 'player', index });
+const master = createEntrance({ hostname: 'localhost', port: masterPort, role: 'master', index });
 entrances.push(player, master);
 
 try {
