@@ -18,8 +18,19 @@ export function expandBounds(bounds, { x, y, width, height }) {
   };
 }
 
+export function initialCalibration(saved, image) {
+  const scale = Math.min(saved.width / image.width, saved.height / image.height);
+  const feetPerPixel = Math.max(scale, minimumSize / Math.min(image.width, image.height));
+  return {
+    x: saved.x,
+    y: saved.y,
+    width: Math.min(maximumSize, Math.max(minimumSize, image.width * feetPerPixel)),
+    height: Math.min(maximumSize, Math.max(minimumSize, image.height * feetPerPixel)),
+  };
+}
+
 function isOnImage({ x, y }, { width, height }) {
-  return x >= 0 && x <= width && y >= 0 && y <= height;
+  return Number.isFinite(x) && x >= 0 && x <= width && Number.isFinite(y) && y >= 0 && y <= height;
 }
 
 function nearestStart(corner, feetPerPixel, gridSize, previousStart) {
@@ -29,24 +40,32 @@ function nearestStart(corner, feetPerPixel, gridSize, previousStart) {
   return start === 0 ? 0 : start;
 }
 
-export function calibrationFromCell(first, second, pixels, gridSize, previous, screenSize) {
+export function calibrationFromCell(first, second, pixels, gridSize, reference, correctProportions) {
   if (!isOnImage(first, pixels) || !isOnImage(second, pixels)) return null;
 
   const stepX = Math.abs(first.x - second.x);
   const stepY = Math.abs(first.y - second.y);
-  const screenStepX = stepX * screenSize.width / pixels.width;
-  const screenStepY = stepY * screenSize.height / pixels.height;
-  // One CSS pixel of pointing error at each end of each axis can add up to four pixels.
-  const pointingTolerance = 4;
-  if (screenStepX <= pointingTolerance || screenStepY <= pointingTolerance) return null;
+  if (stepX === 0 || stepY === 0) return null;
 
   const feetPerPixelX = gridSize / stepX;
-  const scale = feetPerPixelX / (previous.width / pixels.width);
-  const width = pixels.width * feetPerPixelX;
-  const height = previous.height * scale;
-  const x = nearestStart(Math.min(first.x, second.x), feetPerPixelX, gridSize, previous.x);
-  const y = nearestStart(Math.min(first.y, second.y), height / pixels.height, gridSize, previous.y);
-  const calibration = { x, y, width, height };
-  const rectangular = Math.abs(screenStepX - screenStepY) > pointingTolerance;
-  return isValidCalibration(calibration) ? { calibration, rectangular } : null;
+  const horizontal = {
+    x: nearestStart(Math.min(first.x, second.x), feetPerPixelX, gridSize, reference.x),
+    width: pixels.width * feetPerPixelX,
+  };
+  const top = Math.min(first.y, second.y);
+  const uncorrectedHeight = reference.height * (horizontal.width / reference.width);
+  const correctedScale = gridSize / stepY;
+  const uncorrected = {
+    ...horizontal,
+    y: nearestStart(top, uncorrectedHeight / pixels.height, gridSize, reference.y),
+    height: uncorrectedHeight,
+  };
+  const corrected = {
+    ...horizontal,
+    y: nearestStart(top, correctedScale, gridSize, reference.y),
+    height: pixels.height * correctedScale,
+  };
+  // Every saved pair must support switching the correction off and back on.
+  if (!isValidCalibration(uncorrected) || !isValidCalibration(corrected)) return null;
+  return correctProportions ? corrected : uncorrected;
 }

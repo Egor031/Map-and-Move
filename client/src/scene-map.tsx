@@ -1,5 +1,5 @@
 import { useRef, useState, type CSSProperties, type PointerEvent } from 'react';
-import type { Bounds, Calibration, Position } from '../../shared/scene-geometry.js';
+import type { Bounds, Calibration, CellAlignment, Position } from '../../shared/scene-geometry.js';
 
 export type { Calibration, Position } from '../../shared/scene-geometry.js';
 export type Token = Position & { id: string; name: string };
@@ -11,6 +11,7 @@ export type Scene = {
   bounds: Bounds;
   gridSize: number;
   calibration: Calibration;
+  alignment?: CellAlignment;
   tokens: Token[];
 };
 
@@ -23,17 +24,24 @@ type Drag = {
 };
 
 export type BackgroundInteraction = {
-  aligning: boolean;
-  onPointerDown: (event: PointerEvent<HTMLImageElement>) => void;
-  onPointerMove: (event: PointerEvent<HTMLImageElement>) => void;
-  onPointerUp: (event: PointerEvent<HTMLImageElement>) => void;
-  onPointerCancel: (event: PointerEvent<HTMLImageElement>) => void;
+  selection?: {
+    onPointerDown: (event: PointerEvent<HTMLImageElement>) => void;
+    onPointerMove: (event: PointerEvent<HTMLImageElement>) => void;
+    onPointerLeave: () => void;
+  };
+  corners?: {
+    onPointerDown: (event: PointerEvent<HTMLSpanElement>, corner: 'first' | 'second', imageRect: DOMRect) => void;
+    onPointerMove: (event: PointerEvent<HTMLSpanElement>) => void;
+    onPointerUp: (event: PointerEvent<HTMLSpanElement>) => void;
+    onPointerCancel: (event: PointerEvent<HTMLSpanElement>) => void;
+  };
 };
 
 export type GridPreview = {
   origin: Position;
   step: number;
-  corner?: Position;
+  first?: Position;
+  second?: Position;
   cell?: Position;
 };
 
@@ -65,6 +73,7 @@ function SceneArtwork({ scene, onImageLoad, interaction, gridPreview }: {
   gridPreview?: GridPreview;
 }) {
   const [unavailable, setUnavailable] = useState(false);
+  const image = useRef<HTMLImageElement>(null);
   const { x, y, width, height } = scene.calibration;
   const { minX, minY, maxX, maxY } = scene.bounds;
   const sceneWidth = maxX - minX;
@@ -73,28 +82,27 @@ function SceneArtwork({ scene, onImageLoad, interaction, gridPreview }: {
   const gridWidth = step / sceneWidth * 100;
   const gridX = (((gridPreview?.origin.x ?? 0) - minX) % step) / sceneWidth * 100;
   const gridY = (((gridPreview?.origin.y ?? 0) - minY) % step) / sceneWidth * 100;
-  const { corner, cell } = gridPreview ?? {};
+  const { cell } = gridPreview ?? {};
 
   return (
     <div className="scene-artwork">
       {!unavailable && (
         <img
+          ref={image}
           className="scene-image"
           src={scene.backgroundUrl}
           alt={`Карта сцены «${scene.name}»`}
           draggable={false}
-          data-interaction={interaction ? (interaction.aligning ? 'align' : 'drag') : undefined}
+          data-selecting={interaction?.selection ? true : undefined}
           style={{
             left: `${(x - minX) / sceneWidth * 100}%`,
             top: `${(y - minY) / sceneHeight * 100}%`,
             width: `${width / sceneWidth * 100}%`,
             height: `${height / sceneHeight * 100}%`,
           }}
-          onPointerDown={interaction?.onPointerDown}
-          onPointerMove={interaction?.onPointerMove}
-          onPointerUp={interaction?.onPointerUp}
-          onPointerCancel={interaction?.onPointerCancel}
-          onLostPointerCapture={interaction?.onPointerCancel}
+          onPointerDown={interaction?.selection?.onPointerDown}
+          onPointerMove={interaction?.selection?.onPointerMove}
+          onPointerLeave={interaction?.selection?.onPointerLeave}
           onLoad={({ currentTarget: image }) => onImageLoad?.(image.naturalWidth, image.naturalHeight)}
           onError={() => setUnavailable(true)}
         />
@@ -122,16 +130,32 @@ function SceneArtwork({ scene, onImageLoad, interaction, gridPreview }: {
           <span>1 клетка · {scene.gridSize} × {scene.gridSize} футов</span>
         </div>
       )}
-      {corner && (
-        <span
-          className="calibration-corner"
-          aria-hidden="true"
-          style={{
-            left: `${(corner.x - minX) / sceneWidth * 100}%`,
-            top: `${(corner.y - minY) / sceneHeight * 100}%`,
-          }}
-        />
-      )}
+      {(['first', 'second'] as const).map((corner) => {
+        const point = gridPreview?.[corner];
+        if (!point) return null;
+
+        return (
+          <span
+            key={corner}
+            className="calibration-corner"
+            data-corner={corner}
+            data-draggable={interaction?.corners ? true : undefined}
+            aria-hidden="true"
+            style={{
+              left: `${(point.x - minX) / sceneWidth * 100}%`,
+              top: `${(point.y - minY) / sceneHeight * 100}%`,
+            }}
+            onPointerDown={(event) => {
+              const rect = image.current?.getBoundingClientRect();
+              if (rect?.width && rect.height) interaction?.corners?.onPointerDown(event, corner, rect);
+            }}
+            onPointerMove={interaction?.corners?.onPointerMove}
+            onPointerUp={interaction?.corners?.onPointerUp}
+            onPointerCancel={interaction?.corners?.onPointerCancel}
+            onLostPointerCapture={interaction?.corners?.onPointerCancel}
+          />
+        );
+      })}
       {unavailable && <p className="map-message scene-image-error" role="alert">Не удалось загрузить фон сцены</p>}
     </div>
   );

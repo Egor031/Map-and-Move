@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { calibrationFromCell, expandBounds } from './scene-geometry.js';
+import { calibrationFromCell, expandBounds, initialCalibration } from './scene-geometry.js';
 
 const pixels = { width: 344, height: 224 };
 const gridSize = 5;
@@ -9,49 +9,58 @@ const originalCalibration = { x: 0, y: 0, width: 90, height: 60 };
 
 test('cell fitting chooses the closest alignment to the old background on each axis', () => {
   const previous = { x: -12, y: -18, width: 86, height: 28 };
-  const screenSize = { width: 688, height: 224 };
-  const expected = { calibration: { x: -12.5, y: -17, width: 43, height: 14 }, rectangular: false };
+  const expected = { x: -12.5, y: -17, width: 43, height: 14 };
 
-  assert.deepEqual(calibrationFromCell({ x: 100, y: 32 }, { x: 140, y: 112 }, pixels, gridSize, previous, screenSize), expected);
-  assert.deepEqual(calibrationFromCell({ x: 180, y: 192 }, { x: 140, y: 112 }, pixels, gridSize, previous, screenSize), expected);
-  assert.deepEqual(calibrationFromCell({ x: 140, y: 32 }, { x: 100, y: 112 }, pixels, gridSize, previous, screenSize), expected);
+  assert.deepEqual(calibrationFromCell({ x: 100, y: 32 }, { x: 140, y: 112 }, pixels, gridSize, previous, false), expected);
+  assert.deepEqual(calibrationFromCell({ x: 180, y: 192 }, { x: 140, y: 112 }, pixels, gridSize, previous, false), expected);
+  assert.deepEqual(calibrationFromCell({ x: 140, y: 32 }, { x: 100, y: 112 }, pixels, gridSize, previous, false), expected);
 });
 
-test('cell fitting preserves proportions and recognizes when a rectangular print was corrected', () => {
+test('cell fitting corrects a rectangular print and restores the original proportions', () => {
   const image = { width: 344, height: 240 };
   const original = { x: 0, y: 0, width: 86, height: 60 };
   const first = { x: 50, y: 60 };
   const second = { x: 100, y: 120 };
 
-  const uncorrected = calibrationFromCell(first, second, image, gridSize, original, { width: 688, height: 480 });
-  assert.deepEqual(uncorrected, { calibration: { x: 0, y: -1, width: 34.4, height: 24 }, rectangular: true });
-
-  const corrected = { ...original, height: 50 };
-  const correctedScreen = { width: 688, height: 400 };
-  const expected = { calibration: { x: 0, y: 0, width: 34.4, height: 20 }, rectangular: false };
-  assert.deepEqual(calibrationFromCell(first, second, image, gridSize, corrected, correctedScreen), expected);
-  assert.deepEqual(calibrationFromCell({ x: 150, y: 180 }, second, image, gridSize, corrected, correctedScreen), expected);
+  const fit = (correctProportions) => calibrationFromCell(first, second, image, gridSize, original, correctProportions);
+  const uncorrected = fit(false);
+  const corrected = { x: 0, y: 0, width: 34.4, height: 20 };
+  assert.equal(uncorrected.x, 0);
+  assert.equal(uncorrected.width, 34.4);
+  assert.ok(Math.abs(uncorrected.height - 24) <= 24 * Number.EPSILON);
+  assert.ok(Math.abs(uncorrected.y + 1) <= 5 * Number.EPSILON);
+  assert.deepEqual(fit(true), corrected);
+  assert.deepEqual(fit(false), uncorrected);
+  assert.deepEqual(fit(true), corrected);
+  assert.deepEqual(calibrationFromCell(second, first, image, gridSize, original, true), corrected);
 });
 
-test('cell fitting detects rectangularity within screen pointing precision', () => {
-  const previous = { x: 0, y: 0, ...pixels };
-  const first = { x: 100, y: 72 };
-  const second = { x: 140, y: 114 };
-
-  assert.equal(calibrationFromCell(first, second, pixels, gridSize, previous, pixels).rectangular, false);
-  assert.equal(calibrationFromCell(first, second, pixels, gridSize, previous, { width: 1032, height: 672 }).rectangular, true);
+test('fitting a square cell on a new PNG keeps the proportions and uses fractional corners', () => {
+  const image = { width: 400, height: 300 };
+  const reference = initialCalibration({ x: -5, y: 0, width: 90, height: 60 }, image);
+  assert.deepEqual(reference, { x: -5, y: 0, width: 80, height: 60 });
+  const first = { x: 10.25, y: 30.75 };
+  const second = { x: 60.25, y: 80.75 };
+  const uncorrected = calibrationFromCell(first, second, image, gridSize, reference, false);
+  assert.deepEqual(uncorrected, calibrationFromCell(second, first, image, gridSize, reference, true));
+  assert.equal(uncorrected.width, 40);
+  assert.equal(uncorrected.height, 30);
+  assert.ok(Math.abs((uncorrected.x + first.x * 0.1) / gridSize + 1) < Number.EPSILON);
 });
 
 test('cell fitting rejects invalid corners and an unrepresentable scale', () => {
   const first = { x: 100, y: 72 };
-  const screenSize = { width: 450, height: 300 };
-
-  assert.equal(calibrationFromCell(first, { x: 100, y: 92 }, pixels, gridSize, originalCalibration, screenSize), null);
-  assert.equal(calibrationFromCell(first, { x: 102, y: 92 }, pixels, gridSize, originalCalibration, screenSize), null);
-  assert.equal(calibrationFromCell(first, { x: 140, y: 74 }, pixels, gridSize, originalCalibration, screenSize), null);
-  assert.equal(calibrationFromCell(first, { x: -1, y: 92 }, pixels, gridSize, originalCalibration, screenSize), null);
-  const magnifiedScreen = { width: 450000, height: 300000 };
-  assert.equal(calibrationFromCell(first, { x: 100.01, y: 92 }, pixels, gridSize, originalCalibration, magnifiedScreen), null);
+  const fit = (second, correctProportions = false) => calibrationFromCell(
+    first, second, pixels, gridSize, originalCalibration, correctProportions,
+  );
+  assert.equal(fit({ x: 100, y: 92 }), null);
+  assert.equal(fit({ x: 120, y: 72 }), null);
+  assert.equal(fit({ x: -1, y: 92 }), null);
+  assert.equal(fit({ x: 120, y: pixels.height + 0.01 }), null);
+  assert.equal(fit({ x: 120, y: NaN }), null);
+  assert.equal(fit({ x: 100.01, y: 92 }), null);
+  assert.equal(fit({ x: 120, y: 72.01 }), null);
+  assert.equal(fit({ x: 120, y: 72.01 }, true), null);
 });
 
 test('scene bounds include all image edges and never discard earlier coordinates', () => {

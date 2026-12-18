@@ -96,20 +96,9 @@ body {
   position: absolute;
 }
 
-.scene-image[data-interaction] {
+.scene-image[data-selecting="true"] {
   pointer-events: auto;
   touch-action: none;
-}
-
-.scene-image[data-interaction="drag"] {
-  cursor: grab;
-}
-
-.scene-image[data-interaction="drag"]:active {
-  cursor: grabbing;
-}
-
-.scene-image[data-interaction="align"] {
   cursor: crosshair;
 }
 
@@ -119,6 +108,7 @@ body {
 
 .calibration-corner {
   position: absolute;
+  z-index: 1;
   width: 0.6rem;
   height: 0.6rem;
   transform: translate(-50%, -50%);
@@ -126,6 +116,21 @@ body {
   border-radius: 50%;
   background: #245247;
   box-shadow: 0 0 0 1px #000b;
+}
+
+.calibration-corner[data-draggable="true"] {
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.calibration-corner[data-draggable="true"]:hover {
+  background: #193a32;
+  box-shadow: 0 0 0 2px #a7dfca;
+}
+
+.calibration-corner[data-draggable="true"]:active {
+  cursor: grabbing;
 }
 
 .calibration-cell {
@@ -333,8 +338,7 @@ button:disabled {
   font-size: 0.875rem;
 }
 
-.background-field,
-.calibration-field {
+.background-field {
   display: grid;
   gap: 0.3rem;
   min-width: 0;
@@ -361,31 +365,12 @@ button:disabled {
   margin-top: 0.6rem;
 }
 
-.calibration-fields {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem;
-}
-
-.scene-settings fieldset > .calibration-fields {
+.calibration-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
   margin-top: 0.75rem;
-}
-
-.calibration-field input,
-.calibration-field select {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  padding: 0.4rem 0.5rem;
-  border: 1px solid #535962;
-  border-radius: 0.3rem;
-  background: #24282c;
-  font: inherit;
-  font-variant-numeric: tabular-nums;
-}
-
-.calibration-correction {
-  margin-top: 0.75rem;
+  font-size: 0.8125rem;
 }
 
 .calibration-note,

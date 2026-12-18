@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type PointerEvent } from 'react';
 import {
-  calibrationFromCell, expandBounds, isValidCalibration, maximumOffset, maximumSize, minimumSize,
-  type Calibration, type Position, type Size,
+  calibrationFromCell, expandBounds, initialCalibration, type Calibration, type CellAlignmentInput,
+  type Position, type Size,
 } from '../../shared/scene-geometry.js';
 import { SceneMap, type GridPreview, type Scene } from './scene-map';
 
@@ -10,100 +10,50 @@ const maximumImageSide = 8192;
 const maximumImageArea = 16 * 1024 * 1024;
 const displayNumber = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
 
-type Field = 'x' | 'y' | 'stepX' | 'stepY';
-type Draft = Partial<Record<Field, string>>;
 type Upload = { file: File; url: string };
-type LoadedImage = { url: string; width: number; height: number };
-type Alignment = { corner?: Position; cell?: Position; rectangular?: boolean; error?: string };
-type Correction = { axis: 'width' | 'height'; percent: string };
-type BackgroundDrag = {
+type LoadedImage = Size & { url: string };
+type Corner = 'first' | 'second';
+type CornerDrag = {
   pointerId: number;
+  corner: Corner;
+  alignment: CellAlignmentInput;
   clientX: number;
   clientY: number;
-  feetPerPixelX: number;
-  feetPerPixelY: number;
-  placement: Calibration;
-  fitted: Calibration;
+  imageRect: DOMRect;
 };
 
-function boundedNumber(text: string, minimum: number, maximum: number) {
-  const value = Number(text);
-  return text !== '' && Number.isFinite(value) && value >= minimum && value <= maximum
-    ? value
-    : undefined;
+function pointsMatch(first: Position, second: Position) {
+  return first.x === second.x && first.y === second.y;
 }
 
-function stepRange(step: number, { width, height }: Size) {
+function positionOnImage(event: PointerEvent<HTMLImageElement>, image: Size) {
+  const rect = event.currentTarget.getBoundingClientRect();
   return {
-    minimum: step * (Math.max(width, height) / maximumSize),
-    maximum: step * (Math.min(width, height) / minimumSize),
+    x: (event.clientX - rect.left) * image.width / rect.width,
+    y: (event.clientY - rect.top) * image.height / rect.height,
   };
 }
 
-function limitSize(size: number) {
-  return Math.min(maximumSize, Math.max(minimumSize, size));
-}
-
-function sizeFromSteps(draft: Draft, image: Size, gridSize: number, reference: Calibration): Size | undefined {
-  const horizontal = draft.stepX !== undefined;
-  const text = draft.stepX ?? draft.stepY;
-  if (text === undefined) return reference;
-
-  const currentStep = horizontal ? gridSize * image.width / reference.width : gridSize * image.height / reference.height;
-  const { minimum, maximum } = stepRange(currentStep, reference);
-  const step = boundedNumber(text, minimum, maximum);
-  if (step === undefined) return undefined;
-  const factor = currentStep / step;
-  return {
-    width: limitSize(reference.width * factor),
-    height: limitSize(reference.height * factor),
-  };
-}
-
-function originInPixels(offset: number, pixels: number, size: number) {
-  return -offset * pixels / size;
-}
-
-function offsetFromOrigin(text: string | undefined, pixels: number, size: number, offset: number, previousSize: number) {
-  if (text === undefined && size === previousSize) return offset;
-
-  const maximum = maximumOffset * pixels / size;
-  const origin = text === undefined
-    ? originInPixels(offset, pixels, previousSize)
-    : boundedNumber(text, -maximum, maximum);
-  if (origin === undefined || Math.abs(origin) > maximum) return undefined;
-
-  return Math.min(maximumOffset, Math.max(-maximumOffset, -origin * size / pixels));
-}
-
-function numericValue(value: number, minimum: number, maximum: number) {
-  const rounded = Number(value.toFixed(6));
-  return String(rounded >= minimum && rounded <= maximum ? rounded : value);
-}
-
-function initialPlacement(saved: Calibration, image: Size): Calibration {
-  const scale = Math.min(saved.width / image.width, saved.height / image.height);
-  const feetPerPixel = Math.max(scale, minimumSize / Math.min(image.width, image.height));
-  return { ...saved, width: limitSize(image.width * feetPerPixel), height: limitSize(image.height * feetPerPixel) };
-}
-
-function gridOnImage(placement: Calibration, fitted: Calibration, image: Size, gridSize: number, alignment?: Alignment): GridPreview {
+function gridOnImage(
+  placement: Calibration, fitted: Calibration, image: Size, gridSize: number,
+  alignment?: CellAlignmentInput, first?: Position,
+): GridPreview {
   const previewPerFoot = placement.width / fitted.width;
-  const step = gridSize * previewPerFoot;
-  const origin = { x: placement.x - fitted.x * previewPerFoot, y: placement.y - fitted.y * previewPerFoot };
-  const corner = alignment?.corner;
-  const cell = alignment?.cell;
+  const project = ({ x, y }: Position) => ({
+    x: placement.x + x * placement.width / image.width,
+    y: placement.y + y * placement.height / image.height,
+  });
+  const firstCorner = alignment?.first ?? first;
+  const secondCorner = alignment?.second;
   return {
-    origin,
-    step,
-    corner: corner && {
-      x: placement.x + corner.x * placement.width / image.width,
-      y: placement.y + corner.y * placement.height / image.height,
-    },
-    cell: cell && {
-      x: origin.x + Math.round((placement.x + cell.x * placement.width / image.width - origin.x) / step) * step,
-      y: origin.y + Math.round((placement.y + cell.y * placement.height / image.height - origin.y) / step) * step,
-    },
+    origin: { x: placement.x - fitted.x * previewPerFoot, y: placement.y - fitted.y * previewPerFoot },
+    step: gridSize * previewPerFoot,
+    first: firstCorner && project(firstCorner),
+    second: secondCorner && project(secondCorner),
+    cell: firstCorner && secondCorner && project({
+      x: Math.min(firstCorner.x, secondCorner.x),
+      y: Math.min(firstCorner.y, secondCorner.y),
+    }),
   };
 }
 
@@ -111,20 +61,20 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
   scene: Scene;
   busy: boolean;
   onClose: () => void;
-  onSave: (calibration: Calibration, baseRevision: string, image?: File) => void;
+  onSave: (calibration: Calibration, baseRevision: string, alignment?: CellAlignmentInput, image?: File) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const drag = useRef<BackgroundDrag | null>(null);
+  const drag = useRef<CornerDrag | null>(null);
   const [background] = useState(() => ({
     url: scene.backgroundUrl,
     revision: scene.backgroundRevision,
     calibration: scene.calibration,
+    alignment: scene.alignment,
   }));
-  const [draft, setDraft] = useState<Draft>({});
-  const [placed, setPlaced] = useState<Calibration>();
-  const [fitted, setFitted] = useState<Calibration>();
-  const [alignment, setAlignment] = useState<Alignment>();
-  const [correction, setCorrection] = useState<Correction>();
+  const [alignment, setAlignment] = useState<CellAlignmentInput | undefined>(background.alignment);
+  const [first, setFirst] = useState<Position>();
+  const [tentative, setTentative] = useState<CellAlignmentInput>();
+  const [selectionError, setSelectionError] = useState<string>();
   const [upload, setUpload] = useState<Upload>();
   const [fileError, setFileError] = useState<string>();
   const [loaded, setLoaded] = useState<LoadedImage>();
@@ -139,182 +89,145 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
     image.width > maximumImageSide || image.height > maximumImageSide || image.width * image.height > maximumImageArea
   );
   const saved = background.calibration;
-  const placement = placed ?? (upload && image && !imageTooLarge ? initialPlacement(saved, image) : saved);
-  const reference = fitted ?? placement;
-  const size = image && sizeFromSteps(draft, image, scene.gridSize, reference);
-  const draftX = image && size && offsetFromOrigin(draft.x, image.width, size.width, reference.x, reference.width);
-  const draftY = image && size && offsetFromOrigin(draft.y, image.height, size.height, reference.y, reference.height);
-  const candidate = size && draftX !== undefined && draftY !== undefined
-    ? { width: size.width, height: size.height, x: draftX, y: draftY }
-    : undefined;
-  const valid = candidate !== undefined && isValidCalibration(candidate);
-  const calibration = valid ? candidate : reference;
-  const changed = upload || calibration.x !== saved.x || calibration.y !== saved.y
-    || calibration.width !== saved.width || calibration.height !== saved.height;
-  const canEdit = !busy && valid && image && !imageTooLarge && !fileError;
-  const canSave = canEdit && changed && !correction;
+  const base = upload && image && !imageTooLarge ? initialCalibration(saved, image) : saved;
+  const reference = upload ? base : background.alignment?.reference ?? saved;
 
-  const axis = correction?.axis ?? 'height';
-  const offsetAxis = axis === 'width' ? 'x' : 'y';
-  const minimumPercent = 100 * minimumSize / Math.min(placement[axis], calibration[axis]);
-  const maximumPercent = 100 * Math.min(
-    maximumSize / Math.max(placement[axis], calibration[axis]),
-    maximumOffset / Math.abs(calibration[offsetAxis]),
-  );
-  const percent = correction && boundedNumber(correction.percent, minimumPercent, maximumPercent);
-
-  function applyCorrection() {
-    if (!canEdit || percent === undefined) return;
-    const factor = percent / 100;
-    const correctedPlacement = {
-      ...placement,
-      [axis]: placement[axis] * factor,
-    };
-    const correctedCalibration = {
-      ...calibration,
-      [axis]: calibration[axis] * factor,
-      [offsetAxis]: calibration[offsetAxis] * factor,
-    };
-    if (!isValidCalibration(correctedPlacement) || !isValidCalibration(correctedCalibration)) return;
-    setPlaced(correctedPlacement);
-    setFitted(correctedCalibration);
-    setDraft({});
-    setCorrection(undefined);
+  function fit(candidate: CellAlignmentInput | undefined) {
+    return candidate && image
+      ? calibrationFromCell(candidate.first, candidate.second, image, scene.gridSize, reference, candidate.correctProportions)
+      : undefined;
   }
 
-  function startBackgroundInteraction(event: PointerEvent<HTMLImageElement>) {
-    if (!canEdit || !image || event.button !== 0 || drag.current) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return;
+  const calibration = fit(alignment) ?? base;
+  const preview = fit(tentative) ?? calibration;
+  const savedAlignment = background.alignment;
+  const changed = upload || (alignment && (
+    !savedAlignment || !pointsMatch(alignment.first, savedAlignment.first)
+    || !pointsMatch(alignment.second, savedAlignment.second)
+    || alignment.correctProportions !== savedAlignment.correctProportions
+  ));
+  const previewAlignment = tentative ?? alignment;
+  // Keep the image width steady while the draft changes the scene's feet per pixel.
+  const previewHeight = !previewAlignment || (!tentative && !changed)
+    ? base.height
+    : previewAlignment.correctProportions
+      ? base.width * (preview.height / preview.width)
+      : reference.height * (base.width / reference.width);
+  const placement = previewHeight === base.height ? base : { ...base, height: previewHeight };
+  const canEdit = !busy && image !== undefined && !imageTooLarge && !fileError;
+  const canSave = canEdit && changed && !first && !drag.current;
+
+  function candidateAt(position: Position) {
+    return first && { first, second: position, correctProportions: false };
+  }
+
+  function previewSecondCorner(event: PointerEvent<HTMLImageElement>) {
+    if (!first || !image) return;
+    const candidate = candidateAt(positionOnImage(event, image));
+    setTentative(fit(candidate) ? candidate : undefined);
+  }
+
+  function selectCorner(event: PointerEvent<HTMLImageElement>) {
+    if (!image || event.button !== 0 || !event.isPrimary) return;
     event.preventDefault();
-
-    if (alignment) {
-      const corner = {
-        x: (event.clientX - rect.left) * image.width / rect.width,
-        y: (event.clientY - rect.top) * image.height / rect.height,
-      };
-      const first = alignment.corner;
-      if (!first) {
-        setAlignment({ ...alignment, corner, error: undefined });
-        return;
-      }
-
-      const result = calibrationFromCell(first, corner, image, scene.gridSize, calibration, rect);
-      if (result) {
-        setFitted(result.calibration);
-        setDraft({});
-        setAlignment({
-          cell: { x: Math.min(first.x, corner.x), y: Math.min(first.y, corner.y) },
-          rectangular: result.rectangular,
-        });
-      } else {
-        setAlignment({ ...alignment, error: 'Выберите противоположный угол клетки на изображении' });
-      }
+    const position = positionOnImage(event, image);
+    if (!first) {
+      setFirst(position);
       return;
     }
 
+    const candidate = candidateAt(position);
+    if (!fit(candidate)) {
+      setTentative(undefined);
+      setSelectionError('Выберите противоположный угол клетки на изображении');
+      return;
+    }
+    setAlignment(candidate);
+    resetSelection();
+  }
+
+  function resetSelection() {
+    drag.current = null;
+    setFirst(undefined);
+    setTentative(undefined);
+    setSelectionError(undefined);
+  }
+
+  function startCornerDrag(event: PointerEvent<HTMLSpanElement>, corner: Corner, imageRect: DOMRect) {
+    if (!alignment || drag.current || event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     drag.current = {
-      pointerId: event.pointerId,
-      clientX: event.clientX,
-      clientY: event.clientY,
-      feetPerPixelX: placement.width / rect.width,
-      feetPerPixelY: placement.height / rect.height,
-      placement,
-      fitted: calibration,
+      pointerId: event.pointerId, corner, alignment, imageRect,
+      clientX: event.clientX, clientY: event.clientY,
     };
+    setTentative(alignment);
+    setSelectionError(undefined);
   }
 
-  function moveBackground(event: PointerEvent<HTMLImageElement>) {
+  function dragCandidate(event: PointerEvent<HTMLSpanElement>) {
     const active = drag.current;
-    if (active?.pointerId !== event.pointerId) return;
-
-    const factor = active.fitted.width / active.placement.width;
-    const delta = {
-      x: (event.clientX - active.clientX) * active.feetPerPixelX,
-      y: (event.clientY - active.clientY) * active.feetPerPixelY,
+    if (!active || active.pointerId !== event.pointerId || !image) return undefined;
+    const point = active.alignment[active.corner];
+    // Keep using the image's scale at pointer down as correction can resize it in this gesture.
+    return {
+      ...active.alignment,
+      [active.corner]: {
+        x: point.x + (event.clientX - active.clientX) * image.width / active.imageRect.width,
+        y: point.y + (event.clientY - active.clientY) * image.height / active.imageRect.height,
+      },
     };
-    for (const axis of ['x', 'y'] as const) {
-      const minimum = Math.max(-maximumOffset - active.placement[axis], (-maximumOffset - active.fitted[axis]) / factor);
-      const maximum = Math.min(maximumOffset - active.placement[axis], (maximumOffset - active.fitted[axis]) / factor);
-      delta[axis] = Math.min(maximum, Math.max(minimum, delta[axis]));
-    }
-    setPlaced({ ...active.placement, x: active.placement.x + delta.x, y: active.placement.y + delta.y });
-    setFitted({ ...active.fitted, x: active.fitted.x + delta.x * factor, y: active.fitted.y + delta.y * factor });
-    setDraft({});
   }
 
-  function cancelBackgroundDrag(event: PointerEvent<HTMLImageElement>) {
-    if (drag.current?.pointerId === event.pointerId) drag.current = null;
+  function moveCorner(event: PointerEvent<HTMLSpanElement>) {
+    if (drag.current?.pointerId !== event.pointerId) return;
+    const candidate = dragCandidate(event);
+    setTentative(fit(candidate) ? candidate : undefined);
   }
 
-  function resetCalibration() {
-    setAlignment(undefined);
-    setCorrection(undefined);
-    setPlaced(undefined);
-    setFitted(undefined);
-    setDraft({});
+  function cancelCornerDrag(event: PointerEvent<HTMLSpanElement>) {
+    if (drag.current?.pointerId !== event.pointerId) return;
     drag.current = null;
+    setTentative(undefined);
+  }
+
+  function finishCornerDrag(event: PointerEvent<HTMLSpanElement>) {
+    if (drag.current?.pointerId !== event.pointerId) return;
+    const candidate = dragCandidate(event);
+    if (fit(candidate)) {
+      setAlignment(candidate);
+    } else {
+      setSelectionError('Угол остался на месте. Перетащите его в противоположный угол клетки на изображении.');
+    }
+    cancelCornerDrag(event);
   }
 
   function chooseFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
     if (!file) return;
-    resetCalibration();
+    resetSelection();
 
     if (file.type !== 'image/png' && !/\.png$/i.test(file.name)) {
       setUpload(undefined);
+      setAlignment(background.alignment);
       setFileError('Выберите изображение в формате PNG');
     } else if (file.size === 0 || file.size > maximumFileSize) {
       setUpload(undefined);
+      setAlignment(background.alignment);
       setFileError('Размер PNG должен быть от 1 байта до 12 МиБ');
     } else {
       setUpload({ file, url: URL.createObjectURL(file) });
+      setAlignment(undefined);
       setFileError(undefined);
     }
   }
 
   function keepBackground() {
     if (input.current) input.current.value = '';
-    resetCalibration();
+    resetSelection();
     setUpload(undefined);
+    setAlignment(background.alignment);
     setFileError(undefined);
-  }
-
-  function field(key: Field, label: string, defaultValue: number, minimum: number, maximum: number) {
-    const displayed = numericValue(defaultValue, minimum, maximum);
-    return (
-      <label className="calibration-field">
-        <span>{label}</span>
-        <input
-          type="number"
-          required
-          step="any"
-          min={minimum}
-          max={maximum}
-          value={draft[key] ?? displayed}
-          onChange={(event) => {
-            const value = event.currentTarget.value;
-            setDraft((current) => ({
-              ...current,
-              ...(key === 'stepX' || key === 'stepY' ? { stepX: undefined, stepY: undefined } : {}),
-              [key]: value,
-            }));
-          }}
-        />
-      </label>
-    );
-  }
-
-  function stepField(key: 'stepX' | 'stepY', label: string, pixels: number, size: number, referenceSize: number) {
-    const step = pixels * scene.gridSize / size;
-    const { minimum, maximum } = stepRange(pixels * scene.gridSize / referenceSize, reference);
-    return field(key, label, step, minimum, maximum);
-  }
-
-  function offsetField(key: 'x' | 'y', label: string, pixels: number, size: number) {
-    const maximum = maximumOffset * pixels / size;
-    return field(key, label, originInPixels(calibration[key], pixels, size), -maximum, maximum);
   }
 
   return (
@@ -322,17 +235,20 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
       <main className="map" aria-label="Предпросмотр карты">
         <SceneMap
           scene={{ ...scene, backgroundUrl: url, calibration: placement, bounds: expandBounds(scene.bounds, placement) }}
-          gridPreview={image && gridOnImage(placement, calibration, image, scene.gridSize, alignment)}
-          backgroundInteraction={canEdit ? {
-            aligning: alignment !== undefined,
-            onPointerDown: startBackgroundInteraction,
-            onPointerMove: moveBackground,
-            onPointerUp: (event) => {
-              moveBackground(event);
-              cancelBackgroundDrag(event);
-            },
-            onPointerCancel: cancelBackgroundDrag,
-          } : undefined}
+          gridPreview={image && gridOnImage(placement, preview, image, scene.gridSize, previewAlignment, first)}
+          backgroundInteraction={{
+            selection: canEdit && !alignment ? {
+              onPointerDown: selectCorner,
+              onPointerMove: previewSecondCorner,
+              onPointerLeave: () => setTentative(undefined),
+            } : undefined,
+            corners: canEdit && alignment ? {
+              onPointerDown: startCornerDrag,
+              onPointerMove: moveCorner,
+              onPointerUp: finishCornerDrag,
+              onPointerCancel: cancelCornerDrag,
+            } : undefined,
+          }}
           onImageLoad={(width, height) => setLoaded({ url, width, height })}
         />
       </main>
@@ -340,7 +256,12 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
         <h2 id="editor-title">Редактор сцены</h2>
         <form onSubmit={(event) => {
           event.preventDefault();
-          if (canSave) onSave(calibration, background.revision, upload?.file);
+          if (canSave) {
+            const fitting = alignment && {
+              first: alignment.first, second: alignment.second, correctProportions: alignment.correctProportions,
+            };
+            onSave(calibration, background.revision, fitting, upload?.file);
+          }
         }}>
           <fieldset disabled={busy}>
             <legend>Фон и сетка</legend>
@@ -357,85 +278,34 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
             {imageTooLarge && (
               <p className="command-error" role="alert">Допускается до 8192 пикселей на сторону и до 16 777 216 пикселей всего</p>
             )}
-            {image && !imageTooLarge && (
-              <div className="calibration-fields">
-                {offsetField('x', 'Сдвиг по X, пиксели', image.width, calibration.width)}
-                {offsetField('y', 'Сдвиг по Y, пиксели', image.height, calibration.height)}
-                {stepField('stepX', 'Шаг клетки по X, пиксели', image.width, calibration.width, reference.width)}
-                {stepField('stepY', 'Шаг клетки по Y, пиксели', image.height, calibration.height, reference.height)}
-              </div>
-            )}
-            <button
-              type="button"
-              className="secondary-button"
-              aria-pressed={alignment !== undefined}
-              disabled={!canEdit}
-              onClick={() => {
-                setCorrection(undefined);
-                setAlignment(alignment ? undefined : {});
-              }}
-            >
-              Подогнать сетку
-            </button>
-            {alignment && (
+            <label className="calibration-checkbox">
+              <input type="checkbox" checked={alignment?.correctProportions ?? false} disabled={!canEdit || !alignment || !!drag.current}
+                onChange={(event) => {
+                  if (alignment) setAlignment({ ...alignment, correctProportions: event.currentTarget.checked });
+                }}
+              />
+              <span>Исправить пропорции фона по клетке</span>
+            </label>
+            {canEdit && (
               <p className="calibration-note" role="status">
-                {alignment.error ?? (alignment.corner
-                  ? 'Щёлкните по противоположному углу той же клетки'
-                  : alignment.cell ? 'Для новой подгонки укажите другую пару углов' : 'Щёлкните по первому углу полной клетки')}
+                {selectionError ?? (alignment
+                  ? 'Перетаскивайте маркеры, чтобы уточнить углы клетки'
+                  : first ? 'Щёлкните по противоположному углу той же клетки' : 'Щёлкните по первому углу полной клетки')}
               </p>
             )}
-            {alignment?.rectangular && (
-              <p className="calibration-note" role="status">
-                Печатная клетка прямоугольная. Чтобы совместить линии по обеим осям, выберите «Исправить пропорции фона».
-              </p>
-            )}
-            <button
-              type="button"
-              className="secondary-button"
-              aria-pressed={correction !== undefined}
-              disabled={!canEdit}
-              onClick={() => {
-                setAlignment(undefined);
-                setCorrection(correction ? undefined : { axis: 'height', percent: '100' });
-              }}
-            >
-              Исправить пропорции фона
-            </button>
-            {correction && (
-              <div className="calibration-correction">
-                <div className="calibration-fields">
-                  <label className="calibration-field">
-                    <span>Ось</span>
-                    <select value={correction.axis} onChange={(event) => {
-                      setCorrection({ ...correction, axis: event.currentTarget.value === 'width' ? 'width' : 'height' });
-                    }}>
-                      <option value="width">X (ширина)</option>
-                      <option value="height">Y (высота)</option>
-                    </select>
-                  </label>
-                  <label className="calibration-field">
-                    <span>Масштаб по оси, %</span>
-                    <input type="number" step="any" min={minimumPercent} max={maximumPercent} value={correction.percent}
-                      onChange={(event) => setCorrection({ ...correction, percent: event.currentTarget.value })}
-                    />
-                  </label>
-                </div>
-                <p className="calibration-note">100 % соответствует текущему размеру. После коррекции снова подгоните сетку.</p>
-                <button type="button" className="secondary-button" disabled={!canEdit || percent === undefined || percent === 100}
-                  onClick={applyCorrection}>
-                  Применить масштаб
-                </button>
-              </div>
+            {first && (
+              <button type="button" className="secondary-button" onClick={resetSelection}>
+                Сбросить первый угол
+              </button>
             )}
             <p className="calibration-note">
-              Размер фона на сцене — {displayNumber.format(calibration.width)} × {displayNumber.format(calibration.height)} футов
+              Размер фона на сцене — {displayNumber.format(preview.width)} × {displayNumber.format(preview.height)} футов
             </p>
           </fieldset>
           <p className="save-status" role="status">
             {!upload && background.revision !== scene.backgroundRevision
               ? 'Сохранённый фон изменился. Откройте редактор заново для калибровки.'
-              : image && !valid ? 'Проверьте значения сдвига и шага'
-                : changed ? 'Изменения пока видны только в редакторе' : 'Показана сохранённая карта'}
+              : changed || first ? 'Изменения пока видны только в редакторе' : 'Показана сохранённая карта'}
           </p>
           <div className="editor-actions">
             <button type="submit" className="primary-button" disabled={!canSave}>Сохранить</button>

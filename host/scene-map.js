@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { crc32, inflateSync } from 'node:zlib';
-import { expandBounds, isValidCalibration } from '../shared/scene-geometry.js';
+import { calibrationFromCell, expandBounds, isValidCalibration } from '../shared/scene-geometry.js';
 
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const maximumImageBytes = 12 * 1024 * 1024;
@@ -16,6 +16,28 @@ export function readCalibration(value) {
   const { x, y, width, height } = value;
   const calibration = { x, y, width, height };
   return isValidCalibration(calibration) ? calibration : null;
+}
+
+export function sameCalibration(first, second) {
+  return first.x === second.x && first.y === second.y
+    && first.width === second.width && first.height === second.height;
+}
+
+function readPosition(value) {
+  if (!value || Array.isArray(value)) return null;
+  const { x, y } = value;
+  return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+}
+
+export function readAlignment(value, pixels, gridSize, reference, calibration) {
+  if (!value || Array.isArray(value) || typeof value.correctProportions !== 'boolean') return null;
+  const first = readPosition(value.first);
+  const second = readPosition(value.second);
+  if (!first || !second) return null;
+  const { correctProportions } = value;
+  const expected = calibrationFromCell(first, second, pixels, gridSize, reference, correctProportions);
+  if (!expected || !sameCalibration(calibration, expected)) return null;
+  return { first, second, correctProportions, reference };
 }
 
 function pngPasses(header) {
@@ -68,8 +90,8 @@ function hasPngPixels(header, chunks) {
   return true;
 }
 
-function isPng(image) {
-  if (!image.subarray(0, pngSignature.length).equals(pngSignature)) return false;
+function readPngSize(image) {
+  if (!image.subarray(0, pngSignature.length).equals(pngSignature)) return null;
   let header;
   let hasPalette = false;
   let endedImageData = false;
@@ -78,48 +100,57 @@ function isPng(image) {
   for (let offset = pngSignature.length; offset + 12 <= image.length;) {
     const size = image.readUInt32BE(offset);
     const end = offset + size + 12;
-    if (end > image.length) return false;
+    if (end > image.length) return null;
     const type = image.toString('latin1', offset + 4, offset + 8);
     const data = image.subarray(offset + 8, end - 4);
     if (!/^[A-Za-z]{2}[A-Z][A-Za-z]$/.test(type)
-      || crc32(image.subarray(offset + 4, end - 4)) !== image.readUInt32BE(end - 4)) return false;
+      || crc32(image.subarray(offset + 4, end - 4)) !== image.readUInt32BE(end - 4)) return null;
 
     if (!header) {
-      if (type !== 'IHDR') return false;
+      if (type !== 'IHDR') return null;
       header = readPngHeader(data);
-      if (!header) return false;
+      if (!header) return null;
     } else if (type === 'PLTE') {
       const entries = size / 3;
       if (hasPalette || imageData.length > 0 || size % 3 !== 0 || entries === 0 || entries > 256
-        || header.color === 0 || header.color === 4 || (header.color === 3 && entries > 2 ** header.bitDepth)) return false;
+        || header.color === 0 || header.color === 4 || (header.color === 3 && entries > 2 ** header.bitDepth)) return null;
       hasPalette = true;
     } else if (type === 'IDAT') {
-      if (endedImageData || (header.color === 3 && !hasPalette)) return false;
+      if (endedImageData || (header.color === 3 && !hasPalette)) return null;
       imageData.push(data);
     } else if (type === 'IEND') {
-      return size === 0 && end === image.length && imageData.length > 0 && hasPngPixels(header, imageData);
+      if (size !== 0 || end !== image.length || imageData.length === 0 || !hasPngPixels(header, imageData)) return null;
+      return { width: header.width, height: header.height };
     } else {
-      if (type[0] === type[0].toUpperCase()) return false;
+      if (type[0] === type[0].toUpperCase()) return null;
       endedImageData ||= imageData.length > 0;
     }
     offset = end;
   }
-  return false;
+  return null;
 }
 
 export function readBackgroundUpload(upload) {
   const base64 = upload?.base64;
   if (typeof base64 !== 'string' || base64.length > maximumBase64Length) return null;
   const image = Buffer.from(base64, 'base64');
-  if (image.length > maximumImageBytes || image.toString('base64') !== base64 || !isPng(image)) return null;
-  return image;
+  if (image.length > maximumImageBytes || image.toString('base64') !== base64) return null;
+  const pixels = readPngSize(image);
+  return pixels ? { image, pixels } : null;
 }
 
 function isBackgroundRevision(value) {
   return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 }
 
-export async function loadSceneMap(directory, defaultFile, defaultBounds) {
+async function loadBackground(path) {
+  const image = await readFile(path);
+  const pixels = readPngSize(image);
+  if (!pixels) throw new Error('Invalid saved scene background');
+  return { image, pixels };
+}
+
+export async function loadSceneMap(directory, defaultFile, defaultBounds, gridSize) {
   let metadata;
   try {
     metadata = await readFile(join(directory, 'scene-map.json'), 'utf8');
@@ -130,11 +161,11 @@ export async function loadSceneMap(directory, defaultFile, defaultBounds) {
       revision: defaultRevision,
       calibration: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
       bounds: defaultBounds,
-      image: await readFile(defaultFile),
+      ...await loadBackground(defaultFile),
     };
   }
 
-  const { calibration: storedCalibration, revision, bounds: storedBounds } = JSON.parse(metadata);
+  const { calibration: storedCalibration, revision, bounds: storedBounds, alignment: storedAlignment } = JSON.parse(metadata);
   const calibration = readCalibration(storedCalibration);
   if (!calibration || (revision !== defaultRevision && !isBackgroundRevision(revision))) {
     throw new Error('Invalid saved scene map');
@@ -143,9 +174,14 @@ export async function loadSceneMap(directory, defaultFile, defaultBounds) {
   // Maps saved before scene boundaries were recorded can extend beyond the initial area.
   const bounds = storedBounds === undefined ? requiredBounds : readBounds(storedBounds, requiredBounds);
   if (!bounds) throw new Error('Invalid saved scene bounds');
-  const image = await readFile(revision === defaultRevision ? defaultFile : join(directory, `${revision}.png`));
-  if (!isPng(image)) throw new Error('Invalid saved scene background');
-  return { revision, calibration, bounds, image };
+  const background = await loadBackground(revision === defaultRevision ? defaultFile : join(directory, `${revision}.png`));
+  let alignment;
+  if (storedAlignment !== undefined) {
+    const reference = readCalibration(storedAlignment?.reference);
+    alignment = reference && readAlignment(storedAlignment, background.pixels, gridSize, reference, calibration);
+    if (!alignment) throw new Error('Invalid saved scene alignment');
+  }
+  return { revision, calibration, bounds, alignment, ...background };
 }
 
 function readBounds(value, required) {
@@ -159,8 +195,8 @@ function readBounds(value, required) {
   return { minX, minY, maxX, maxY };
 }
 
-export async function saveSceneMap(directory, previous, calibration, image) {
-  const revision = image ? randomUUID() : previous.revision;
+export async function saveSceneMap(directory, previous, calibration, alignment, background) {
+  const revision = background ? randomUUID() : previous.revision;
   const bounds = expandBounds(previous.bounds, calibration);
   const imagePath = join(directory, `${revision}.png`);
   const metadataPath = join(directory, 'scene-map.json');
@@ -179,8 +215,8 @@ export async function saveSceneMap(directory, previous, calibration, image) {
 
   await mkdir(directory, { recursive: true });
   try {
-    if (image) await writeNew(imagePath, image);
-    await writeNew(temporaryMetadata, JSON.stringify({ revision, calibration, bounds }));
+    if (background) await writeNew(imagePath, background.image);
+    await writeNew(temporaryMetadata, JSON.stringify({ revision, calibration, bounds, alignment }));
     // The metadata rename commits the scene geometry and the reference to the complete image.
     await rename(temporaryMetadata, metadataPath);
   } catch (error) {
@@ -188,10 +224,11 @@ export async function saveSceneMap(directory, previous, calibration, image) {
     throw error;
   }
 
-  if (image && previous.revision !== defaultRevision) {
+  if (background && previous.revision !== defaultRevision) {
     rm(join(directory, `${previous.revision}.png`), { force: true }).catch((error) => {
       console.error('Could not remove the previous scene background:', error);
     });
   }
-  return { revision, calibration, bounds, image: image ?? previous.image };
+  const { image, pixels } = background ?? previous;
+  return { revision, calibration, bounds, alignment, image, pixels };
 }

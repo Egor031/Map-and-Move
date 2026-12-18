@@ -7,7 +7,10 @@ import { isIPv4 } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
-import { loadSceneMap, maximumSaveBodyBytes, readBackgroundUpload, readCalibration, saveSceneMap } from './scene-map.js';
+import { initialCalibration } from '../shared/scene-geometry.js';
+import {
+  loadSceneMap, maximumSaveBodyBytes, readAlignment, readBackgroundUpload, readCalibration, sameCalibration, saveSceneMap,
+} from './scene-map.js';
 
 const loopback = '127.0.0.1';
 const playerPort = 3000;
@@ -61,7 +64,7 @@ function snapshotFor(session) {
 
   return {
     ...state,
-    scene,
+    scene: { ...scene, alignment: sceneMap.alignment },
     editingSceneId: session.editingSceneId,
     players: Array.from(players.values(), (player) => ({
       id: player.id,
@@ -313,9 +316,9 @@ function createEntrance({ hostname, port, role, index }) {
           const calibration = readCalibration(command.calibration);
           if (!calibration) return reply.code(400).send({ ok: false, error: 'Некорректная калибровка карты' });
 
-          const image = command.image === undefined ? undefined : readBackgroundUpload(command.image);
-          if (image === null) return reply.code(400).send({ ok: false, error: 'Некорректное изображение PNG' });
-          if (image === undefined) {
+          const background = command.image === undefined ? undefined : readBackgroundUpload(command.image);
+          if (background === null) return reply.code(400).send({ ok: false, error: 'Некорректное изображение PNG' });
+          if (!background) {
             if (typeof command.baseRevision !== 'string') {
               return reply.code(400).send({ ok: false, error: 'Не указана версия фона сцены' });
             }
@@ -324,8 +327,22 @@ function createEntrance({ hostname, port, role, index }) {
             }
           }
 
+          const { pixels } = background ?? sceneMap;
+          const reference = background
+            ? initialCalibration(sceneMap.calibration, pixels)
+            : sceneMap.alignment?.reference ?? sceneMap.calibration;
+          let alignment;
+          if (command.alignment === undefined) {
+            if (!background || !sameCalibration(calibration, reference)) {
+              return reply.code(400).send({ ok: false, error: 'Укажите два угла клетки для подгонки сетки' });
+            }
+          } else {
+            alignment = readAlignment(command.alignment, pixels, activeScene.gridSize, reference, calibration);
+            if (!alignment) return reply.code(400).send({ ok: false, error: 'Некорректная подгонка сетки' });
+          }
+
           try {
-            sceneMap = await saveSceneMap(sceneDataDirectory, sceneMap, calibration, image);
+            sceneMap = await saveSceneMap(sceneDataDirectory, sceneMap, calibration, alignment, background);
           } catch (error) {
             console.error('Could not save the scene map:', error);
             return reply.code(500).send({ ok: false, error: 'Не удалось сохранить карту' });
@@ -344,7 +361,7 @@ function createEntrance({ hostname, port, role, index }) {
 
 const [index, savedSceneMap] = await Promise.all([
   readFile(clientIndex),
-  loadSceneMap(sceneDataDirectory, backgroundFile, initialSceneBounds),
+  loadSceneMap(sceneDataDirectory, backgroundFile, initialSceneBounds, activeScene.gridSize),
 ]);
 sceneMap = savedSceneMap;
 const player = createEntrance({ hostname: playerIp ?? 'localhost', port: playerPort, role: 'player', index });
