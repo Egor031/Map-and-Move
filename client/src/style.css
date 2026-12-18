@@ -106,6 +106,181 @@ body {
   pointer-events: none;
 }
 
+.scene-markings {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.scene-barrier {
+  --barrier-color: #e8dfcb;
+  stroke-linecap: round;
+}
+
+.barrier-outline,
+.barrier-core,
+.markup-area,
+.markup-node,
+.markup-snap,
+.markup-hinge,
+.markup-preview {
+  vector-effect: non-scaling-stroke;
+}
+
+.barrier-outline {
+  stroke: #14171b;
+  stroke-width: 6;
+}
+
+.scene-markings[data-ignore-context] .barrier-outline {
+  pointer-events: stroke;
+}
+
+.barrier-core {
+  stroke: var(--barrier-color);
+  stroke-width: 3;
+}
+
+.scene-barrier[data-kind="transparentWall"] {
+  --barrier-color: #9cddf5;
+}
+
+.scene-barrier[data-kind="curtain"] {
+  --barrier-color: #efb4d7;
+}
+
+.scene-barrier[data-kind="door"] {
+  --barrier-color: #ffc573;
+}
+
+.scene-barrier[data-kind="window"] {
+  --barrier-color: #8bf9df;
+}
+
+.scene-barrier[data-kind="drape"] {
+  --barrier-color: #d3b5ff;
+}
+
+.scene-barrier[data-kind="curtain"] line,
+.scene-barrier[data-kind="drape"] line {
+  stroke-dasharray: 4 5;
+}
+
+.scene-barrier[data-kind="door"] .barrier-core,
+.scene-barrier[data-kind="window"] .barrier-core {
+  stroke-width: 4;
+  stroke-dasharray: 12 4;
+}
+
+.scene-item {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  transform: translate(-0.2rem, -50%);
+  color: #fff1bd;
+  font-size: 0.75rem;
+  text-shadow: 0 1px 3px #000, 0 0 4px #000;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.scene-item::before {
+  content: '';
+  width: 0.4rem;
+  height: 0.4rem;
+  background: #ffcf74;
+  transform: rotate(45deg);
+  outline: 1px solid #342215;
+}
+
+.markup-layer[data-active] {
+  pointer-events: auto;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.markup-layer[data-active][data-tool="nodes"] {
+  cursor: move;
+}
+
+.markup-area {
+  fill: #58b4fe30;
+  stroke: #8ecaff;
+  stroke-dasharray: 5 4;
+  stroke-width: 2;
+}
+
+.markup-node,
+.markup-start {
+  fill: #f7fafb;
+  stroke: #18252b;
+}
+
+.markup-start {
+  stroke: none;
+}
+
+.markup-snap {
+  fill: #18252b70;
+  stroke: #f6f18c;
+  stroke-width: 2;
+}
+
+.markup-hinge {
+  fill: #ffc573;
+  stroke: #252021;
+}
+
+.markup-preview {
+  stroke: #f6f18c;
+  stroke-dasharray: 5 4;
+  stroke-width: 2;
+}
+
+.barrier-menu {
+  box-sizing: border-box;
+  position: fixed;
+  z-index: 3;
+  display: grid;
+  width: min(15rem, 100vw);
+  gap: 0.5rem;
+  padding: 0.7rem;
+  border: 1px solid #61676d;
+  border-radius: 0.35rem;
+  background: #181a1d;
+  box-shadow: 0 4px 12px #000b;
+  font-size: 0.875rem;
+}
+
+.barrier-menu label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.scene-settings .markup-tools {
+  margin-bottom: 0.75rem;
+}
+
+.markup-toolbar,
+.barrier-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.barrier-tools {
+  margin-top: 0.4rem;
+}
+
+.barrier-tools-toggle {
+  width: 100%;
+  text-align: start;
+}
+
 .editor-map {
   display: block;
 }

@@ -5,7 +5,9 @@ import {
   type Bounds, type Calibration, type CellAlignment, type GridTransform, type Position, type ResizeHandle,
   type SelectedCell, type Size,
 } from '../../shared/scene-geometry.js';
+import type { SceneMarkup } from '../../shared/scene-markup.js';
 import { SceneMap, type GridPreview, type Scene } from './scene-map';
+import { useMarkupEditor, type MarkupTool } from './scene-markup-editor';
 
 const maximumFileSize = 12 * 1024 * 1024;
 const displayNumber = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
@@ -104,16 +106,21 @@ function pointsMatch(first: Position, second: Position) {
 export type SceneSave = {
   calibration: Calibration;
   baseRevision: string;
+  baseSceneVersion: string;
+  markup: SceneMarkup;
   gridReset: GridTransform;
   selectedCell?: SelectedCell;
   image?: ImageUpload;
 };
 
-export function SceneEditor({ scene, busy, onClose, onSave }: {
-  scene: Scene;
+export type EditableScene = Scene & { sceneVersion: string; markup: SceneMarkup };
+
+export function SceneEditor({ scene, busy, onClose, onSave, createId }: {
+  scene: EditableScene;
   busy: boolean;
   onClose: () => void;
   onSave: (save: SceneSave) => void;
+  createId: () => string;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const gridDrag = useRef<GridDrag | null>(null);
@@ -124,6 +131,8 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
   const [background] = useState(() => ({
     url: scene.backgroundUrl,
     revision: scene.backgroundRevision,
+    sceneVersion: scene.sceneVersion,
+    markup: scene.markup,
     calibration: scene.calibration,
     cell: scene.selectedCell,
     view: scene.bounds,
@@ -140,6 +149,7 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
   const [fileError, setFileError] = useState<string>();
   const [checking, setChecking] = useState(false);
   const [loaded, setLoaded] = useState<LoadedImage>();
+  const [tool, setTool] = useState<MarkupTool>('background');
 
   useEffect(() => {
     if (upload) return () => URL.revokeObjectURL(upload.url);
@@ -160,16 +170,22 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
 
   const url = upload?.url ?? background.url;
   const image = loaded?.url === url ? loaded : undefined;
+  const calibrating = tool === 'background';
   const { cell, calibration, gridReset, backgroundReset } = draft;
   const preview = resizePreview ?? tentative?.calibration ?? calibration;
   const view = tentative?.view ?? draft.view;
   const previewCell = tentative?.cell ?? cell;
   const gridSize = scene.gridSize;
   const backgroundBounds = expandBounds(scene.bounds, preview);
-  const bounds = previewCell
+  const bounds = calibrating && previewCell
     ? expandBounds(backgroundBounds, { x: previewCell.x, y: previewCell.y, width: gridSize, height: gridSize })
     : backgroundBounds;
   const layout = frameLayout(view, bounds, viewportSize);
+  const canEdit = !busy && !checking && image !== undefined && !fileError;
+  const markings = useMarkupEditor(background.markup, bounds, layout.frame.width, canEdit, createId, tool, (next) => {
+    if (calibrating && next !== 'background') resetSelection();
+    setTool(next);
+  });
   const { extraLeft, extraTop } = layout;
   useLayoutEffect(() => {
     const element = viewport.current;
@@ -200,21 +216,21 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
 
   const savedCell = background.cell;
   const saved = background.calibration;
-  const changed = upload || calibration.x !== saved.x || calibration.y !== saved.y
+  const changed = markings.changed || upload || calibration.x !== saved.x || calibration.y !== saved.y
     || calibration.width !== saved.width || calibration.height !== saved.height
     || !pointsMatch(gridReset, background.gridReset) || gridReset.scale !== background.gridReset.scale
     || (cell && savedCell
       ? !pointsMatch(cell, savedCell) || cell.firstIsRight !== savedCell.firstIsRight
         || cell.firstIsBottom !== savedCell.firstIsBottom
       : cell !== savedCell);
-  const gridPreview: GridPreview | undefined = image && {
+  const gridPreview: GridPreview | undefined = calibrating && image ? {
     first: first && pointOnScene(first, preview, image),
     cell: previewCell,
     adjusting: !first,
-  };
-  const canEdit = !busy && !checking && image !== undefined && !fileError;
+  } : undefined;
   const gesturing = gridDrag.current !== null || resizeDrag.current !== null;
-  const canSave = canEdit && changed && !first && !gesturing;
+  const stale = background.sceneVersion !== scene.sceneVersion;
+  const canSave = canEdit && changed && !stale && !first && !gesturing && !markings.pending;
 
   function reframeGrid(fitted: Calibration): Draft | undefined {
     const reset = gridAfterFit(gridReset, calibration, fitted);
@@ -423,18 +439,19 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
           scroll.current.left = currentTarget.scrollLeft;
           scroll.current.top = currentTarget.scrollTop;
         }}>
-          <div className="editor-canvas" style={layout.canvas}>
+          <div className="editor-canvas" style={layout.canvas} {...markings.mapEvents}>
             <SceneMap
               scene={{ ...scene, backgroundUrl: url, calibration: preview, bounds }}
               frameStyle={layout.frame}
               gridPreview={gridPreview}
+              markupLayer={markings.layer}
               backgroundInteraction={{
-                selection: canEdit && !cell ? {
+                selection: calibrating && canEdit && !cell ? {
                   onPointerDown: selectCorner,
                   onPointerMove: previewSecondCorner,
                   onPointerLeave: () => setTentative(undefined),
                 } : undefined,
-                grid: canEdit && cell ? {
+                grid: calibrating && canEdit && cell ? {
                   onPointerDown: startGridDrag,
                   onPointerMove: (event) => {
                     const active = gridDrag.current;
@@ -450,7 +467,7 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
                   },
                   onPointerCancel: cancelGridDrag,
                 } : undefined,
-                resize: canEdit ? {
+                resize: calibrating && canEdit ? {
                   onPointerDown: startResize,
                   onPointerMove: (event, position) => {
                     const resized = resizedAt(event, position);
@@ -475,10 +492,14 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
         <form onSubmit={(event) => {
           event.preventDefault();
           if (canSave) {
-            onSave({ calibration, baseRevision: background.revision, gridReset, selectedCell: cell, image: upload?.image });
+            onSave({
+              calibration, baseRevision: background.revision, baseSceneVersion: background.sceneVersion,
+              markup: markings.markup, gridReset, selectedCell: cell, image: upload?.image,
+            });
           }
         }}>
-          <fieldset disabled={busy}>
+          {markings.tools}
+          <fieldset disabled={busy} hidden={!calibrating}>
             <legend>Фон и сетка</legend>
             <label className="background-field">
               <span>Фон (PNG, JPEG, статичный WebP)</span>
@@ -524,9 +545,8 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
           </fieldset>
           <p className="save-status" role="status">
             {checking ? 'Хост проверяет изображение…'
-              : !upload && background.revision !== scene.backgroundRevision
-                ? 'Сохранённый фон изменился. Откройте редактор заново для калибровки.'
-                : changed || first ? 'Изменения пока видны только в редакторе' : 'Показана сохранённая карта'}
+              : stale ? 'Сохранённая сцена изменилась. Откройте редактор заново.'
+                : changed || first || markings.pending ? 'Изменения пока видны только в редакторе' : 'Показана сохранённая карта'}
           </p>
           <div className="editor-actions">
             <button type="submit" className="primary-button" disabled={!canSave}>Сохранить</button>

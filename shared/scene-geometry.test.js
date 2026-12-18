@@ -5,6 +5,7 @@ import {
   gridDragTransform, initialCalibration, initialGrid, isValidCalibration, isValidCellAlignment, isValidEditorGeometry,
   placeBackground, resetBackgroundCalibration, resizeCalibration, selectedCellFromAlignment, transformCalibration,
 } from './scene-geometry.js';
+import { barrierAt, barrierDefaults, moveNode, placeBarrier, resolveEndpoint } from './scene-markup.js';
 
 const pixels = { width: 344, height: 224 };
 const gridSize = 5;
@@ -210,4 +211,90 @@ test('calibration limits apply to both reset states, including small roundoff at
   const original = { x: 0, y: 0, width: 1, height: 0.1 };
   assert.equal(transformCalibration(original, { x: 0, y: 0, scale: 1 - Number.EPSILON }).height, 0.1);
   assert.deepEqual(resetBackgroundCalibration(small, { width: 50, height: 100 }, transform), { ...small, height: 5000 });
+});
+
+const wallStart = { id: 'a', x: -3.75, y: 2.25 };
+const wallEnd = { id: 'b', x: 8.25, y: 14.25 };
+const wall = { id: 'wall', startId: wallStart.id, endId: wallEnd.id, kind: 'wall', ...barrierDefaults.wall, blocksVision: false };
+const diagonalMarkup = { nodes: [wallStart, wallEnd], barriers: [wall], areas: [], items: [] };
+
+function markupIds() {
+  let count = 0;
+  return () => 'new-' + (++count);
+}
+
+test('a diagonal split and a subsequent node move keep all incident barriers joined', () => {
+  const newId = markupIds();
+  const middle = resolveEndpoint(diagonalMarkup, { x: 2.375, y: 8.125 }, 0.25);
+  assert.deepEqual(middle, { x: 2.25, y: 8.25, barrierId: wall.id });
+  assert.equal(placeBarrier(diagonalMarkup, 'curtain', middle, middle, () => assert.fail('allocated an ID')), null);
+
+  const free = { x: 4.875, y: 2.125 };
+  assert.deepEqual(resolveEndpoint(diagonalMarkup, free, 0.25), free);
+  const { markup, barrierId } = placeBarrier(diagonalMarkup, 'curtain', middle, free, newId);
+  const joint = markup.nodes[2];
+  assert.deepEqual(joint, { id: 'new-1', x: 2.25, y: 8.25 });
+  assert.deepEqual(markup.barriers, [
+    { ...wall, endId: joint.id },
+    { ...wall, id: 'new-3', startId: joint.id },
+    { id: barrierId, kind: 'curtain', startId: joint.id, endId: 'new-2', ...barrierDefaults.curtain },
+  ]);
+  assert.deepEqual(diagonalMarkup.barriers, [wall]);
+
+  const snapped = resolveEndpoint(markup, { x: wallStart.x + 0.125, y: wallStart.y + 0.125 }, 0.25);
+  assert.deepEqual(snapped, { x: wallStart.x, y: wallStart.y, nodeId: wallStart.id });
+  const attached = placeBarrier(markup, 'wall', snapped, { x: -6.5, y: 6.125 }, newId).markup;
+  assert.equal(attached.nodes.length, markup.nodes.length + 1);
+  assert.equal(attached.barriers.at(-1).startId, wallStart.id);
+
+  const moved = moveNode(attached, joint.id, { x: 2.875, y: 9.125 });
+  assert.deepEqual(moved.nodes[2], { id: joint.id, x: 2.875, y: 9.125 });
+  assert.equal(moved.barriers, attached.barriers);
+  assert.equal(moved.barriers.filter(({ startId, endId }) => startId === joint.id || endId === joint.id).length, 3);
+  assert.equal(moveNode(moved, joint.id, wallStart), moved);
+  assert.equal(moveNode(moved, joint.id, moved.nodes[2]), moved);
+});
+
+test('an opening replaces only the selected interval, regardless of the order of its endpoints', () => {
+  for (const kind of ['door', 'window', 'drape']) {
+    const newId = markupIds();
+    const first = resolveEndpoint(diagonalMarkup, { x: 5.25, y: 11.25 }, 0.25);
+    const second = resolveEndpoint(diagonalMarkup, { x: -0.75, y: 5.25 }, 0.25);
+    const { markup, barrierId } = placeBarrier(diagonalMarkup, kind, first, second, newId);
+    assert.deepEqual(markup.barriers, [
+      { ...wall, endId: 'new-2' },
+      { ...wall, id: 'new-3', startId: 'new-1' },
+      { id: barrierId, kind, startId: 'new-1', endId: 'new-2', ...barrierDefaults[kind] },
+    ]);
+
+    const edge = resolveEndpoint(markup, { x: first.x + 0.125, y: first.y }, 0.25);
+    assert.deepEqual(edge, { x: first.x, y: first.y, nodeId: 'new-1' });
+    const branch = placeBarrier(markup, 'transparentWall', edge, { x: 9.75, y: 2.75 }, newId).markup;
+    assert.equal(branch.barriers.at(-1).startId, edge.nodeId);
+    assert.deepEqual(branch.barriers.slice(0, -1), markup.barriers);
+
+    const middle = { x: 2.25, y: 8.25 };
+    assert.deepEqual(resolveEndpoint(markup, middle, 0.25), middle);
+    assert.equal(barrierAt(markup, middle, 0.25).id, barrierId);
+  }
+});
+
+test('an opening can use existing node IDs for one or both boundaries', () => {
+  const newId = markupIds();
+  const middle = resolveEndpoint(diagonalMarkup, { x: 2.25, y: 8.25 }, 0.25);
+  const start = resolveEndpoint(diagonalMarkup, wallStart, 0.25);
+  const end = resolveEndpoint(diagonalMarkup, wallEnd, 0.25);
+
+  const partial = placeBarrier(diagonalMarkup, 'window', start, middle, newId).markup;
+  assert.deepEqual(partial.barriers, [
+    { ...wall, startId: 'new-1' },
+    { id: 'new-2', kind: 'window', startId: wallStart.id, endId: 'new-1', ...barrierDefaults.window },
+  ]);
+
+  const full = placeBarrier(diagonalMarkup, 'door', end, start, () => assert.fail('allocated an ID'));
+  assert.equal(full.barrierId, wall.id);
+  assert.deepEqual(full.markup.nodes, diagonalMarkup.nodes);
+  assert.deepEqual(full.markup.barriers, [
+    { id: wall.id, kind: 'door', startId: wallEnd.id, endId: wallStart.id, ...barrierDefaults.door },
+  ]);
 });

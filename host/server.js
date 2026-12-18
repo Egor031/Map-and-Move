@@ -7,11 +7,12 @@ import { isIPv4 } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
-import { selectedCellFromAlignment } from '../shared/scene-geometry.js';
+import { expandBounds, selectedCellFromAlignment } from '../shared/scene-geometry.js';
 import {
-  loadSceneMap, maximumSaveBodyBytes, readAlignment, readBackgroundUpload, readCalibration, readEditorGeometry, readSelectedCell,
-  saveSceneMap,
+  loadSceneMap, maximumImageBodyBytes, maximumSaveBodyBytes, readAlignment, readBackgroundUpload, readCalibration,
+  readEditorGeometry, readSelectedCell, saveSceneMap,
 } from './scene-map.js';
+import { assignItemIdentities, readSceneMarkup } from './scene-markup.js';
 
 const loopback = '127.0.0.1';
 const playerPort = 3000;
@@ -58,16 +59,22 @@ function snapshotFor(session) {
     calibration: sceneMap.calibration,
     backgroundRevision: sceneMap.revision,
     backgroundUrl: `/api${backgroundPaths[session.role]}?revision=${sceneMap.revision}`,
+    ...sceneMap.artwork,
   };
   if (session.role === 'player') {
     return { ...state, assignment: 'assigned', tokenId: session.tokenId, scene };
   }
 
+  const masterScene = { ...scene, sceneVersion: sceneMap.sceneVersion };
   return {
     ...state,
     scene: session.editingSceneId === activeScene.id ? {
-      ...scene, selectedCell: sceneMap.selectedCell, gridReset: sceneMap.gridReset, backgroundReset: sceneMap.backgroundReset,
-    } : scene,
+      ...masterScene,
+      selectedCell: sceneMap.selectedCell,
+      gridReset: sceneMap.gridReset,
+      backgroundReset: sceneMap.backgroundReset,
+      markup: sceneMap.markup,
+    } : masterScene,
     editingSceneId: session.editingSceneId,
     players: Array.from(players.values(), (player) => ({
       id: player.id,
@@ -302,7 +309,7 @@ function createEntrance({ hostname, port, role, index }) {
     });
 
     if (role === 'master') {
-      api.post('/scene/background/inspect', { bodyLimit: maximumSaveBodyBytes }, async (request, reply) => {
+      api.post('/scene/background/inspect', { bodyLimit: maximumImageBodyBytes }, async (request, reply) => {
         const session = getSession(request);
         if (request.body?.sceneId !== activeScene.id) {
           return reply.code(400).send({ ok: false, error: 'Сцена не найдена' });
@@ -335,6 +342,12 @@ function createEntrance({ hostname, port, role, index }) {
           const calibration = readCalibration(command.calibration);
           if (!calibration) return reply.code(400).send({ ok: false, error: 'Некорректная калибровка карты' });
 
+          if (typeof command.baseSceneVersion !== 'string') {
+            return reply.code(400).send({ ok: false, error: 'Не указана версия состояния сцены' });
+          }
+          if (command.baseSceneVersion !== sceneMap.sceneVersion) {
+            return reply.code(409).send({ ok: false, error: 'Сцена изменилась. Откройте редактор заново' });
+          }
           if (command.image === undefined || command.baseRevision !== undefined) {
             if (typeof command.baseRevision !== 'string') {
               return reply.code(400).send({ ok: false, error: 'Не указана версия фона сцены' });
@@ -343,6 +356,9 @@ function createEntrance({ hostname, port, role, index }) {
               return reply.code(409).send({ ok: false, error: 'Фон сцены изменился. Откройте редактор заново' });
             }
           }
+
+          const draft = readSceneMarkup(command.markup, expandBounds(sceneMap.bounds, calibration));
+          if (!draft) return reply.code(400).send({ ok: false, error: 'Некорректная разметка сцены' });
 
           const background = command.image === undefined ? undefined : await readBackgroundUpload(command.image);
           if (background && 'error' in background) return reply.code(400).send({ ok: false, error: background.error });
@@ -362,9 +378,10 @@ function createEntrance({ hostname, port, role, index }) {
           }
           const geometry = readEditorGeometry(command, sceneMap, calibration, background);
           if (!geometry) return reply.code(400).send({ ok: false, error: 'Некорректные данные для сброса карты' });
+          const markup = assignItemIdentities(draft, sceneMap.markup.items, activeScene.tokens);
 
           try {
-            sceneMap = await saveSceneMap(sceneDataDirectory, sceneMap, calibration, selectedCell, background, geometry);
+            sceneMap = await saveSceneMap(sceneDataDirectory, sceneMap, calibration, selectedCell, background, geometry, markup);
           } catch (error) {
             console.error('Could not save the scene map:', error);
             return reply.code(500).send({ ok: false, error: 'Не удалось сохранить карту' });

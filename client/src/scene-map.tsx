@@ -1,7 +1,8 @@
-import { useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
 import {
   cellCorners, type Bounds, type Calibration, type GridTransform, type Position, type ResizeHandle, type SelectedCell,
 } from '../../shared/scene-geometry.js';
+import { BarrierStroke, ItemMarker, sceneViewBox, type BarrierArtwork, type ItemArtwork } from './scene-markings';
 
 export type { Calibration, Position } from '../../shared/scene-geometry.js';
 export type Token = Position & { id: string; name: string };
@@ -17,6 +18,8 @@ export type Scene = {
   gridReset?: GridTransform;
   backgroundReset?: Calibration;
   tokens: Token[];
+  barrierArtwork: BarrierArtwork[];
+  itemArtwork: ItemArtwork[];
 };
 
 type Drag = {
@@ -64,7 +67,7 @@ const gridHandles = [
   { x: 0, y: 0, name: 'center' },
 ] as const;
 
-function pointerPosition(event: PointerEvent, frame: HTMLDivElement, bounds: Bounds): Position | undefined {
+export function pointerPosition(event: { clientX: number; clientY: number }, frame: Element, bounds: Bounds): Position | undefined {
   const { left, top, width, height } = frame.getBoundingClientRect();
   if (width === 0 || height === 0) return undefined;
 
@@ -232,7 +235,9 @@ function SceneArtwork({ scene, onImageLoad, onImageError, interaction, gridPrevi
   );
 }
 
-export function SceneMap({ scene, tokenId, busy, onMove, onImageLoad, onImageError, backgroundInteraction, gridPreview, frameStyle }: {
+export function SceneMap({
+  scene, tokenId, busy, onMove, onImageLoad, onImageError, backgroundInteraction, gridPreview, frameStyle, markupLayer,
+}: {
   scene: Scene;
   tokenId?: string;
   busy?: boolean;
@@ -242,6 +247,7 @@ export function SceneMap({ scene, tokenId, busy, onMove, onImageLoad, onImageErr
   backgroundInteraction?: BackgroundInteraction;
   gridPreview?: GridPreview;
   frameStyle?: CSSProperties;
+  markupLayer?: ReactNode;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
@@ -315,6 +321,22 @@ export function SceneMap({ scene, tokenId, busy, onMove, onImageLoad, onImageErr
         interaction={backgroundInteraction}
         gridPreview={gridPreview}
       />
+      {markupLayer ?? (
+        <>
+          {scene.barrierArtwork.length > 0 && (
+            <svg
+              className="scene-markings"
+              data-ignore-context={tokenId ? true : undefined}
+              viewBox={sceneViewBox(scene.bounds)}
+              aria-hidden="true"
+              onContextMenu={tokenId ? (event) => event.preventDefault() : undefined}
+            >
+              {scene.barrierArtwork.map((barrier, index) => <BarrierStroke key={index} {...barrier} />)}
+            </svg>
+          )}
+          {scene.itemArtwork.map((item, index) => <ItemMarker key={index} item={item} bounds={scene.bounds} />)}
+        </>
+      )}
       {scene.tokens.map((token) => {
         const owned = token.id === tokenId;
         const { x, y } = owned && preview ? preview : token;

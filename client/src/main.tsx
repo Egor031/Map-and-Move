@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { io, type Socket } from 'socket.io-client';
-import { SceneEditor, type SceneSave } from './scene-editor';
+import { SceneEditor, type EditableScene, type SceneSave } from './scene-editor';
 import { SceneMap, type Position, type Scene, type Token } from './scene-map';
 import './style.css';
 
 type Player = { id: string; name: string; connected: boolean; tokenId: string | null };
 type Snapshot = { connected: true; version: number } & (
-  | { scene: Scene; players: Player[]; editingSceneId: string | null }
+  | ({ players: Player[] } & (
+    { scene: Scene; editingSceneId: null } | { scene: EditableScene; editingSceneId: string }
+  ))
   | { assignment: 'pending' }
   | { assignment: 'assigned'; tokenId: string; scene: Scene }
 );
@@ -148,7 +150,8 @@ function App() {
   const { status, snapshot } = view;
   const scene = snapshot && 'scene' in snapshot ? snapshot.scene : undefined;
   const master = snapshot && 'players' in snapshot ? snapshot : undefined;
-  const editing = status === 'ready' && master && master.editingSceneId === master.scene.id ? master : undefined;
+  const editing = status === 'ready' && master && master.editingSceneId !== null
+    && master.editingSceneId === master.scene.id ? master : undefined;
   const tokenId = snapshot && 'tokenId' in snapshot ? snapshot.tokenId : undefined;
   const ownToken = scene?.tokens.find((token) => token.id === tokenId);
   const version = snapshot?.version ?? 0;
@@ -224,6 +227,7 @@ function App() {
           busy={busy}
           onSave={(save) => saveScene(editing.scene.id, save)}
           onClose={() => send({ type: 'exit-edit', sceneId: editing.scene.id })}
+          createId={commandId}
         />
       ) : (
         <div className={master ? 'table-body with-master-tools' : 'table-body'}>
