@@ -15,4 +15,5 @@ export function calibrationFromCell(
   pixels: Size,
   gridSize: number,
   previous: Calibration,
-): Calibration | null;
+  screenSize: Size,
+): { calibration: Calibration; rectangular: boolean } | null;

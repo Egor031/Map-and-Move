@@ -128,6 +128,35 @@ body {
   box-shadow: 0 0 0 1px #000b;
 }
 
+.calibration-cell {
+  position: absolute;
+  outline: 2px solid #a7dfca;
+  background: #24524745;
+}
+
+.calibration-cell span {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0.3rem;
+  padding: 0.2rem 0.4rem;
+  border-radius: 0.2rem;
+  background: #173a32;
+  color: #e8ebee;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.calibration-cell[data-label-bottom="true"] span {
+  top: auto;
+  bottom: 0;
+}
+
+.calibration-cell[data-label-end="true"] span {
+  right: 0;
+  left: auto;
+}
+
 .scene-grid {
   background-image:
     linear-gradient(to right, #f8fff576 1px, #13282270 1px 2px, transparent 2px),
@@ -338,7 +367,12 @@ button:disabled {
   gap: 0.75rem;
 }
 
-.calibration-field input {
+.scene-settings fieldset > .calibration-fields {
+  margin-top: 0.75rem;
+}
+
+.calibration-field input,
+.calibration-field select {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -348,6 +382,10 @@ button:disabled {
   background: #24282c;
   font: inherit;
   font-variant-numeric: tabular-nums;
+}
+
+.calibration-correction {
+  margin-top: 0.75rem;
 }
 
 .calibration-note,

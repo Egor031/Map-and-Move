@@ -24,11 +24,17 @@ type Drag = {
 
 export type BackgroundInteraction = {
   aligning: boolean;
-  corner?: Position;
   onPointerDown: (event: PointerEvent<HTMLImageElement>) => void;
   onPointerMove: (event: PointerEvent<HTMLImageElement>) => void;
   onPointerUp: (event: PointerEvent<HTMLImageElement>) => void;
   onPointerCancel: (event: PointerEvent<HTMLImageElement>) => void;
+};
+
+export type GridPreview = {
+  origin: Position;
+  step: number;
+  corner?: Position;
+  cell?: Position;
 };
 
 function pointerPosition(event: PointerEvent, frame: HTMLDivElement, bounds: Bounds): Position | undefined {
@@ -52,20 +58,22 @@ function dragPosition(event: PointerEvent<HTMLDivElement>, drag: Drag, bounds: B
   };
 }
 
-function SceneArtwork({ scene, onImageLoad, interaction }: {
+function SceneArtwork({ scene, onImageLoad, interaction, gridPreview }: {
   scene: Scene;
   onImageLoad?: (width: number, height: number) => void;
   interaction?: BackgroundInteraction;
+  gridPreview?: GridPreview;
 }) {
   const [unavailable, setUnavailable] = useState(false);
   const { x, y, width, height } = scene.calibration;
   const { minX, minY, maxX, maxY } = scene.bounds;
   const sceneWidth = maxX - minX;
   const sceneHeight = maxY - minY;
-  const gridWidth = scene.gridSize / sceneWidth * 100;
-  const gridX = -(minX % scene.gridSize) / sceneWidth * 100;
-  const gridY = -(minY % scene.gridSize) / sceneWidth * 100;
-  const corner = interaction?.corner;
+  const step = gridPreview?.step ?? scene.gridSize;
+  const gridWidth = step / sceneWidth * 100;
+  const gridX = (((gridPreview?.origin.x ?? 0) - minX) % step) / sceneWidth * 100;
+  const gridY = (((gridPreview?.origin.y ?? 0) - minY) % step) / sceneWidth * 100;
+  const { corner, cell } = gridPreview ?? {};
 
   return (
     <div className="scene-artwork">
@@ -99,13 +107,28 @@ function SceneArtwork({ scene, onImageLoad, interaction }: {
           backgroundPosition: `${gridX}cqw ${gridY}cqw`,
         }}
       />
+      {cell && (
+        <div
+          className="calibration-cell"
+          data-label-bottom={cell.y > minY + sceneHeight / 2}
+          data-label-end={cell.x > minX + sceneWidth / 2}
+          style={{
+            left: `${(cell.x - minX) / sceneWidth * 100}%`,
+            top: `${(cell.y - minY) / sceneHeight * 100}%`,
+            width: `${gridWidth}cqw`,
+            height: `${gridWidth}cqw`,
+          }}
+        >
+          <span>1 клетка · {scene.gridSize} × {scene.gridSize} футов</span>
+        </div>
+      )}
       {corner && (
         <span
           className="calibration-corner"
           aria-hidden="true"
           style={{
-            left: `${(x + corner.x * width - minX) / sceneWidth * 100}%`,
-            top: `${(y + corner.y * height - minY) / sceneHeight * 100}%`,
+            left: `${(corner.x - minX) / sceneWidth * 100}%`,
+            top: `${(corner.y - minY) / sceneHeight * 100}%`,
           }}
         />
       )}
@@ -114,13 +137,14 @@ function SceneArtwork({ scene, onImageLoad, interaction }: {
   );
 }
 
-export function SceneMap({ scene, tokenId, busy, onMove, onImageLoad, backgroundInteraction }: {
+export function SceneMap({ scene, tokenId, busy, onMove, onImageLoad, backgroundInteraction, gridPreview }: {
   scene: Scene;
   tokenId?: string;
   busy?: boolean;
   onMove?: (tokenId: string, position: Position) => void;
   onImageLoad?: (width: number, height: number) => void;
   backgroundInteraction?: BackgroundInteraction;
+  gridPreview?: GridPreview;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
@@ -191,6 +215,7 @@ export function SceneMap({ scene, tokenId, busy, onMove, onImageLoad, background
         scene={scene}
         onImageLoad={onImageLoad}
         interaction={backgroundInteraction}
+        gridPreview={gridPreview}
       />
       {scene.tokens.map((token) => {
         const owned = token.id === tokenId;
