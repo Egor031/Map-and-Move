@@ -33,6 +33,12 @@ function isOnImage({ x, y }, { width, height }) {
   return Number.isFinite(x) && x >= 0 && x <= width && Number.isFinite(y) && y >= 0 && y <= height;
 }
 
+export function isValidCellAlignment(alignment, pixels) {
+  const { first, second } = alignment ?? {};
+  return first != null && second != null && isOnImage(first, pixels) && isOnImage(second, pixels)
+    && first.x !== second.x && first.y !== second.y;
+}
+
 function nearestStart(corner, feetPerPixel, gridSize, previousStart) {
   const cornerFeet = corner * feetPerPixel;
   // The scene origin can coincide with any grid line at this spacing.
@@ -68,4 +74,41 @@ export function calibrationFromCell(first, second, pixels, gridSize, reference, 
   // Every saved pair must support switching the correction off and back on.
   if (!isValidCalibration(uncorrected) || !isValidCalibration(corrected)) return null;
   return correctProportions ? corrected : uncorrected;
+}
+
+export function fitCalibration(alignment, pixels, gridSize, reference) {
+  if (!isValidCellAlignment(alignment, pixels)) return null;
+
+  const { first, second } = alignment;
+  const feetPerPixelX = gridSize / Math.abs(first.x - second.x);
+  const width = pixels.width * feetPerPixelX;
+  const height = reference.height * (width / reference.width);
+  const calibration = {
+    x: nearestStart(Math.min(first.x, second.x), feetPerPixelX, gridSize, reference.x),
+    y: nearestStart(Math.min(first.y, second.y), height / pixels.height, gridSize, reference.y),
+    width,
+    height,
+  };
+  return isValidCalibration(calibration) ? calibration : null;
+}
+
+function resizeAxis(start, size, direction, delta) {
+  if (direction === 0 || delta === 0) return { start, size };
+
+  if (direction === 1) {
+    return { start, size: Math.max(minimumSize, Math.min(maximumSize, size + delta)) };
+  }
+
+  const end = start + size;
+  const min = Math.max(minimumSize, end - maximumOffset);
+  const max = Math.min(maximumSize, end + maximumOffset);
+  const resized = Math.max(min, Math.min(max, size - delta));
+  if (resized === size) return { start, size };
+  return { start: Math.max(-maximumOffset, Math.min(maximumOffset, end - resized)), size: resized };
+}
+
+export function resizeCalibration(calibration, handle, delta) {
+  const horizontal = resizeAxis(calibration.x, calibration.width, handle.x, delta.x);
+  const vertical = resizeAxis(calibration.y, calibration.height, handle.y, delta.y);
+  return { x: horizontal.start, y: vertical.start, width: horizontal.size, height: vertical.size };
 }

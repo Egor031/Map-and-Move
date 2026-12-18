@@ -1,5 +1,5 @@
 import { useRef, useState, type CSSProperties, type PointerEvent } from 'react';
-import type { Bounds, Calibration, CellAlignment, Position } from '../../shared/scene-geometry.js';
+import type { Bounds, Calibration, CellAlignment, Position, ResizeHandle } from '../../shared/scene-geometry.js';
 
 export type { Calibration, Position } from '../../shared/scene-geometry.js';
 export type Token = Position & { id: string; name: string };
@@ -31,19 +31,29 @@ export type BackgroundInteraction = {
   };
   corners?: {
     onPointerDown: (event: PointerEvent<HTMLSpanElement>, corner: 'first' | 'second', imageRect: DOMRect) => void;
-    onPointerMove: (event: PointerEvent<HTMLSpanElement>) => void;
-    onPointerUp: (event: PointerEvent<HTMLSpanElement>) => void;
+    onPointerMove: (event: PointerEvent<HTMLSpanElement>, imageRect: DOMRect) => void;
+    onPointerUp: (event: PointerEvent<HTMLSpanElement>, imageRect: DOMRect) => void;
+    onPointerCancel: (event: PointerEvent<HTMLSpanElement>) => void;
+  };
+  resize?: {
+    onPointerDown: (event: PointerEvent<HTMLSpanElement>, handle: ResizeHandle, position: Position) => void;
+    onPointerMove: (event: PointerEvent<HTMLSpanElement>, position: Position) => void;
+    onPointerUp: (event: PointerEvent<HTMLSpanElement>, position: Position) => void;
     onPointerCancel: (event: PointerEvent<HTMLSpanElement>) => void;
   };
 };
 
 export type GridPreview = {
-  origin: Position;
-  step: number;
   first?: Position;
   second?: Position;
   cell?: Position;
 };
+
+const resizeHandles = [
+  { x: -1, y: -1, name: 'nw' }, { x: 0, y: -1, name: 'n' }, { x: 1, y: -1, name: 'ne' },
+  { x: -1, y: 0, name: 'w' }, { x: 1, y: 0, name: 'e' },
+  { x: -1, y: 1, name: 'sw' }, { x: 0, y: 1, name: 's' }, { x: 1, y: 1, name: 'se' },
+] as const;
 
 function pointerPosition(event: PointerEvent, frame: HTMLDivElement, bounds: Bounds): Position | undefined {
   const { left, top, width, height } = frame.getBoundingClientRect();
@@ -79,11 +89,17 @@ function SceneArtwork({ scene, onImageLoad, onImageError, interaction, gridPrevi
   const { minX, minY, maxX, maxY } = scene.bounds;
   const sceneWidth = maxX - minX;
   const sceneHeight = maxY - minY;
-  const step = gridPreview?.step ?? scene.gridSize;
+  const step = scene.gridSize;
   const gridWidth = step / sceneWidth * 100;
-  const gridX = (((gridPreview?.origin.x ?? 0) - minX) % step) / sceneWidth * 100;
-  const gridY = (((gridPreview?.origin.y ?? 0) - minY) % step) / sceneWidth * 100;
+  const gridX = ((-minX % step) / sceneWidth) * 100;
+  const gridY = ((-minY % step) / sceneWidth) * 100;
   const { cell } = gridPreview ?? {};
+  const imagePosition = {
+    left: `${(x - minX) / sceneWidth * 100}%`,
+    top: `${(y - minY) / sceneHeight * 100}%`,
+    width: `${width / sceneWidth * 100}%`,
+    height: `${height / sceneHeight * 100}%`,
+  };
 
   return (
     <div className="scene-artwork">
@@ -95,12 +111,7 @@ function SceneArtwork({ scene, onImageLoad, onImageError, interaction, gridPrevi
           alt={`Карта сцены «${scene.name}»`}
           draggable={false}
           data-selecting={interaction?.selection ? true : undefined}
-          style={{
-            left: `${(x - minX) / sceneWidth * 100}%`,
-            top: `${(y - minY) / sceneHeight * 100}%`,
-            width: `${width / sceneWidth * 100}%`,
-            height: `${height / sceneHeight * 100}%`,
-          }}
+          style={imagePosition}
           onPointerDown={interaction?.selection?.onPointerDown}
           onPointerMove={interaction?.selection?.onPointerMove}
           onPointerLeave={interaction?.selection?.onPointerLeave}
@@ -153,19 +164,59 @@ function SceneArtwork({ scene, onImageLoad, onImageError, interaction, gridPrevi
               const rect = image.current?.getBoundingClientRect();
               if (rect?.width && rect.height) interaction?.corners?.onPointerDown(event, corner, rect);
             }}
-            onPointerMove={interaction?.corners?.onPointerMove}
-            onPointerUp={interaction?.corners?.onPointerUp}
+            onPointerMove={(event) => {
+              const rect = image.current?.getBoundingClientRect();
+              if (rect?.width && rect.height) interaction?.corners?.onPointerMove(event, rect);
+            }}
+            onPointerUp={(event) => {
+              const rect = image.current?.getBoundingClientRect();
+              if (rect?.width && rect.height) interaction?.corners?.onPointerUp(event, rect);
+            }}
             onPointerCancel={interaction?.corners?.onPointerCancel}
             onLostPointerCapture={interaction?.corners?.onPointerCancel}
           />
         );
       })}
+      {!unavailable && interaction?.resize && (
+        <div className="background-frame" style={imagePosition} aria-hidden="true">
+          {resizeHandles.map((handle) => (
+            <span
+              key={handle.name}
+              className="background-handle"
+              data-resize-handle={handle.name}
+              style={{
+                left: `${(handle.x + 1) * 50}%`,
+                top: `${(handle.y + 1) * 50}%`,
+                transform: `translate(${-50 + handle.x * 58}%, ${-50 + handle.y * 58}%)`,
+              }}
+              onPointerDown={(event) => {
+                const frame = event.currentTarget.closest<HTMLDivElement>('.scene-frame');
+                const position = frame && pointerPosition(event, frame, scene.bounds);
+                if (position) interaction.resize?.onPointerDown(event, handle, position);
+              }}
+              onPointerMove={(event) => {
+                if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+                const frame = event.currentTarget.closest<HTMLDivElement>('.scene-frame');
+                const position = frame && pointerPosition(event, frame, scene.bounds);
+                if (position) interaction.resize?.onPointerMove(event, position);
+              }}
+              onPointerUp={(event) => {
+                const frame = event.currentTarget.closest<HTMLDivElement>('.scene-frame');
+                const position = frame && pointerPosition(event, frame, scene.bounds);
+                if (position) interaction.resize?.onPointerUp(event, position);
+              }}
+              onPointerCancel={interaction.resize?.onPointerCancel}
+              onLostPointerCapture={interaction.resize?.onPointerCancel}
+            />
+          ))}
+        </div>
+      )}
       {unavailable && <p className="map-message scene-image-error" role="alert">Не удалось загрузить фон сцены</p>}
     </div>
   );
 }
 
-export function SceneMap({ scene, tokenId, busy, onMove, onImageLoad, onImageError, backgroundInteraction, gridPreview }: {
+export function SceneMap({ scene, tokenId, busy, onMove, onImageLoad, onImageError, backgroundInteraction, gridPreview, frameStyle }: {
   scene: Scene;
   tokenId?: string;
   busy?: boolean;
@@ -174,6 +225,7 @@ export function SceneMap({ scene, tokenId, busy, onMove, onImageLoad, onImageErr
   onImageError?: () => void;
   backgroundInteraction?: BackgroundInteraction;
   gridPreview?: GridPreview;
+  frameStyle?: CSSProperties;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
@@ -233,7 +285,7 @@ export function SceneMap({ scene, tokenId, busy, onMove, onImageLoad, onImageErr
       ref={frame}
       className="scene-frame"
       data-editing={backgroundInteraction ? true : undefined}
-      style={{ '--map-ratio': width / height } as CSSProperties}
+      style={{ '--map-ratio': width / height, ...frameStyle } as CSSProperties}
       onPointerMove={moveDrag}
       onPointerUp={finishDrag}
       onPointerCancel={cancelDrag}

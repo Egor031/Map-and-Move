@@ -106,6 +106,75 @@ body {
   pointer-events: none;
 }
 
+.editor-map {
+  display: block;
+}
+
+.editor-viewport {
+  width: 100%;
+  height: 100%;
+  overflow: scroll;
+  overflow-anchor: none;
+}
+
+.editor-canvas {
+  position: relative;
+}
+
+.scene-frame[data-editing] {
+  position: absolute;
+}
+
+.scene-frame[data-editing] .scene-artwork {
+  overflow: visible;
+}
+
+.background-frame,
+.background-handle {
+  position: absolute;
+}
+
+.background-frame {
+  outline: 1px solid #a7dfca;
+}
+
+.background-handle {
+  box-sizing: border-box;
+  width: 0.875rem;
+  height: 0.875rem;
+  border: 2px solid #a7dfca;
+  border-radius: 0.15rem;
+  background: #193a32;
+  box-shadow: 0 0 0 1px #000b;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.background-handle:hover,
+.background-handle:active {
+  background: #76c3a9;
+}
+
+.background-handle[data-resize-handle="n"],
+.background-handle[data-resize-handle="s"] {
+  cursor: ns-resize;
+}
+
+.background-handle[data-resize-handle="e"],
+.background-handle[data-resize-handle="w"] {
+  cursor: ew-resize;
+}
+
+.background-handle[data-resize-handle="nw"],
+.background-handle[data-resize-handle="se"] {
+  cursor: nwse-resize;
+}
+
+.background-handle[data-resize-handle="ne"],
+.background-handle[data-resize-handle="sw"] {
+  cursor: nesw-resize;
+}
+
 .calibration-corner {
   position: absolute;
   z-index: 1;
@@ -363,14 +432,6 @@ button:disabled {
 .scene-settings fieldset > button,
 .scene-settings fieldset > [role="alert"] {
   margin-top: 0.6rem;
-}
-
-.calibration-checkbox {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.35rem;
-  margin-top: 0.75rem;
-  font-size: 0.8125rem;
 }
 
 .calibration-note,

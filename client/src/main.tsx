@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { io, type Socket } from 'socket.io-client';
-import type { CellAlignmentInput } from '../../shared/scene-geometry.js';
+import type { CellAlignment } from '../../shared/scene-geometry.js';
 import { SceneEditor, type ImageUpload } from './scene-editor';
 import { SceneMap, type Calibration, type Position, type Scene, type Token } from './scene-map';
 import './style.css';
@@ -187,7 +187,7 @@ function App() {
   }
 
   async function saveScene(
-    sceneId: string, calibration: Calibration, baseRevision: string, alignment?: CellAlignmentInput, image?: ImageUpload,
+    sceneId: string, calibration: Calibration, baseRevision: string, alignment?: CellAlignment, image?: ImageUpload,
   ) {
     if (!editing || !connection.current?.connected || busy) return;
 

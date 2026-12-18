@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { calibrationFromCell, expandBounds, initialCalibration } from './scene-geometry.js';
+import {
+  calibrationFromCell, expandBounds, fitCalibration, initialCalibration, isValidCalibration,
+  isValidCellAlignment, resizeCalibration,
+} from './scene-geometry.js';
 
 const pixels = { width: 344, height: 224 };
 const gridSize = 5;
@@ -68,4 +71,37 @@ test('scene bounds include all image edges and never discard earlier coordinates
 
   assert.deepEqual(expandBounds(originalBounds, { x: -8.5, y: -10.25, width: 100, height: 80 }), expanded);
   assert.deepEqual(expandBounds(expanded, originalCalibration), expanded);
+});
+
+test('resizing either edge preserves the opposite edge and clamps without inversion', () => {
+  const background = { x: -12, y: 7, width: 83, height: 55 };
+
+  assert.deepEqual(resizeCalibration(background, { x: 0, y: 1 }, { x: 20, y: -10 }), {
+    x: -12, y: 7, width: 83, height: 45,
+  });
+  assert.deepEqual(resizeCalibration(background, { x: -1, y: -1 }, { x: -4, y: -8 }), {
+    x: -16, y: -1, width: 87, height: 63,
+  });
+  const crossed = resizeCalibration(background, { x: -1, y: 1 }, { x: 300, y: -300 });
+  assert.deepEqual(crossed, { x: 70.9, y: 7, width: 0.1, height: 0.1 });
+  assert.equal(crossed.x + crossed.width, background.x + background.width);
+  const clamped = resizeCalibration(background, { x: 1, y: -1 }, { x: 30000, y: -30000 });
+  assert.ok(isValidCalibration(clamped));
+  assert.equal(clamped.y + clamped.height, background.y + background.height);
+});
+
+test('grid fitting preserves the resized aspect ratio while saved pairs need only valid image pixels', () => {
+  const image = { width: 400, height: 360 };
+  const alignment = { first: { x: 23, y: 0 }, second: { x: 73, y: 60 } };
+  const resized = { x: -4, y: 0, width: 80, height: 55 };
+  assert.ok(isValidCellAlignment(alignment, image));
+  const fitted = fitCalibration(alignment, image, gridSize, resized);
+  assert.ok(Math.abs(fitted.x + 2.3) < 1e-12);
+  assert.equal(fitted.y, 0);
+  assert.equal(fitted.width, 40);
+  assert.equal(fitted.height / fitted.width, resized.height / resized.width);
+  assert.ok(isValidCellAlignment({ first: { x: 0, y: 0 }, second: { x: 400, y: 360 } }, image));
+  assert.ok(!isValidCellAlignment({ first: alignment.first }, image));
+  assert.ok(!isValidCellAlignment({ first: alignment.first, second: { x: 23, y: 60 } }, image));
+  assert.ok(!isValidCellAlignment({ first: alignment.first, second: { x: 401, y: 60 } }, image));
 });

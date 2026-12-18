@@ -7,9 +7,8 @@ import { isIPv4 } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
-import { initialCalibration } from '../shared/scene-geometry.js';
 import {
-  loadSceneMap, maximumSaveBodyBytes, readAlignment, readBackgroundUpload, readCalibration, sameCalibration, saveSceneMap,
+  loadSceneMap, maximumSaveBodyBytes, readAlignment, readBackgroundUpload, readCalibration, saveSceneMap,
 } from './scene-map.js';
 
 const loopback = '127.0.0.1';
@@ -344,17 +343,9 @@ function createEntrance({ hostname, port, role, index }) {
           const background = command.image === undefined ? undefined : await readBackgroundUpload(command.image);
           if (background && 'error' in background) return reply.code(400).send({ ok: false, error: background.error });
           const { pixels } = background ?? sceneMap;
-          const reference = background
-            ? initialCalibration(sceneMap.calibration, pixels)
-            : sceneMap.alignment?.reference ?? sceneMap.calibration;
-          let alignment;
-          if (command.alignment === undefined) {
-            if (!background || !sameCalibration(calibration, reference)) {
-              return reply.code(400).send({ ok: false, error: 'Укажите два угла клетки для подгонки сетки' });
-            }
-          } else {
-            alignment = readAlignment(command.alignment, pixels, activeScene.gridSize, reference, calibration);
-            if (!alignment) return reply.code(400).send({ ok: false, error: 'Некорректная подгонка сетки' });
+          const alignment = command.alignment === undefined ? undefined : readAlignment(command.alignment, pixels);
+          if (alignment === null) {
+            return reply.code(400).send({ ok: false, error: 'Некорректная подгонка сетки' });
           }
 
           try {

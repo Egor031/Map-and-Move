@@ -3,7 +3,7 @@ import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { crc32, inflateSync } from 'node:zlib';
 import sharp from 'sharp';
-import { calibrationFromCell, expandBounds, isValidCalibration } from '../shared/scene-geometry.js';
+import { calibrationFromCell, expandBounds, isValidCalibration, isValidCellAlignment } from '../shared/scene-geometry.js';
 
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const jpegSignature = Buffer.from([255, 216, 255]);
@@ -31,7 +31,7 @@ export function readCalibration(value) {
   return isValidCalibration(calibration) ? calibration : null;
 }
 
-export function sameCalibration(first, second) {
+function sameCalibration(first, second) {
   return first.x === second.x && first.y === second.y
     && first.width === second.width && first.height === second.height;
 }
@@ -42,15 +42,27 @@ function readPosition(value) {
   return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
 }
 
-export function readAlignment(value, pixels, gridSize, reference, calibration) {
-  if (!value || Array.isArray(value) || typeof value.correctProportions !== 'boolean') return null;
+export function readAlignment(value, pixels) {
+  if (!value || Array.isArray(value)) return null;
   const first = readPosition(value.first);
   const second = readPosition(value.second);
-  if (!first || !second) return null;
-  const { correctProportions } = value;
-  const expected = calibrationFromCell(first, second, pixels, gridSize, reference, correctProportions);
-  if (!expected || !sameCalibration(calibration, expected)) return null;
-  return { first, second, correctProportions, reference };
+  const alignment = { first, second };
+  return first && second && isValidCellAlignment(alignment, pixels) ? alignment : null;
+}
+
+function readLegacyAlignment(value, pixels, gridSize, calibration) {
+  const reference = readCalibration(value.reference);
+  if (!reference || typeof value.correctProportions !== 'boolean') return null;
+  const alignment = readAlignment(value, pixels);
+  if (!alignment) return null;
+  const expected = calibrationFromCell(alignment.first, alignment.second, pixels, gridSize, reference, value.correctProportions);
+  return expected && sameCalibration(calibration, expected) ? alignment : null;
+}
+
+function orientPngPoint({ x, y }, { width, height }, orientation) {
+  const displayX = [2, 3, 7, 8].includes(orientation) ? width - x : x;
+  const displayY = [3, 4, 6, 7].includes(orientation) ? height - y : y;
+  return orientation >= 5 ? { x: displayY, y: displayX } : { x: displayX, y: displayY };
 }
 
 function pngPasses(header) {
@@ -190,7 +202,7 @@ async function inspectBackground(image) {
       return { error: 'Анимированный WebP пока не поддерживается' };
     }
     if (!png) await decoder.raw().toBuffer();
-    return { image, pixels, contentType, pngPixels: png?.pixels };
+    return { image, pixels, contentType, legacyPng: png && { pixels: png.pixels, orientation: metadata.orientation } };
   } catch {
     return png ? { image, pixels: png.pixels, contentType } : damaged;
   }
@@ -249,14 +261,24 @@ export async function loadSceneMap(directory, defaultFile, defaultBounds, gridSi
   const background = await loadBackground(revision === defaultRevision
     ? defaultFile
     : join(directory, `${revision}.${extensions.get(contentType)}`), contentType);
-  const { pngPixels, ...savedBackground } = background;
+  const { legacyPng, ...savedBackground } = background;
   let alignment;
   if (storedAlignment !== undefined) {
-    const reference = readCalibration(storedAlignment?.reference);
-    alignment = reference && readAlignment(storedAlignment, background.pixels, gridSize, reference, calibration);
-    if (!alignment && reference && storedType === undefined && pngPixels) {
-      // Older versions validated PNG points against the dimensions in IHDR.
-      alignment = readAlignment(storedAlignment, pngPixels, gridSize, reference, calibration);
+    if (storedAlignment?.reference !== undefined || storedAlignment?.correctProportions !== undefined) {
+      if (storedType === undefined && legacyPng) {
+        // Before the MIME type was recorded, PNG points were saved in IHDR coordinates.
+        const { pixels, orientation } = legacyPng;
+        const saved = readLegacyAlignment(storedAlignment, pixels, gridSize, calibration);
+        if (saved) {
+          alignment = {
+            first: orientPngPoint(saved.first, pixels, orientation),
+            second: orientPngPoint(saved.second, pixels, orientation),
+          };
+        }
+      }
+      alignment ??= readLegacyAlignment(storedAlignment, background.pixels, gridSize, calibration);
+    } else {
+      alignment = readAlignment(storedAlignment, background.pixels);
     }
     if (!alignment) throw new Error('Invalid saved scene alignment');
   }

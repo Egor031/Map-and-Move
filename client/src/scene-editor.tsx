@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState, type ChangeEvent, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type PointerEvent } from 'react';
 import {
-  calibrationFromCell, expandBounds, initialCalibration, type Calibration, type CellAlignmentInput,
-  type Position, type Size,
+  expandBounds, fitCalibration, initialCalibration, resizeCalibration,
+  type Bounds, type Calibration, type CellAlignment, type Position, type ResizeHandle, type Size,
 } from '../../shared/scene-geometry.js';
 import { SceneMap, type GridPreview, type Scene } from './scene-map';
 
 const maximumFileSize = 12 * 1024 * 1024;
 const displayNumber = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
+const viewportPadding = 24;
 
 export type ImageUpload = { base64: string };
 type Upload = { image: ImageUpload; url: string; pixels: Size };
@@ -16,11 +17,81 @@ type Corner = 'first' | 'second';
 type CornerDrag = {
   pointerId: number;
   corner: Corner;
-  alignment: CellAlignmentInput;
-  clientX: number;
-  clientY: number;
-  imageRect: DOMRect;
+  offset: Position;
 };
+type BackgroundDrag = {
+  pointerId: number;
+  handle: ResizeHandle;
+  position: Position;
+};
+type Draft = {
+  calibration: Calibration;
+  view: Bounds;
+  alignment?: CellAlignment;
+  cell?: Position;
+};
+
+function frameLayout(view: Bounds, bounds: Bounds, viewport: Size) {
+  const viewWidth = view.maxX - view.minX;
+  const viewHeight = view.maxY - view.minY;
+  const scale = Math.min(
+    Math.max(1, viewport.width - 2 * viewportPadding) / viewWidth,
+    Math.max(1, viewport.height - 2 * viewportPadding) / viewHeight,
+  );
+  const x = (viewport.width - viewWidth * scale) / 2 + (bounds.minX - view.minX) * scale;
+  const y = (viewport.height - viewHeight * scale) / 2 + (bounds.minY - view.minY) * scale;
+  const width = (bounds.maxX - bounds.minX) * scale;
+  const height = (bounds.maxY - bounds.minY) * scale;
+  const extraLeft = Math.max(0, Math.ceil(viewportPadding - x));
+  const extraTop = Math.max(0, Math.ceil(viewportPadding - y));
+  const left = x + extraLeft;
+  const top = y + extraTop;
+  return {
+    frame: { left, top, width, height },
+    canvas: {
+      width: Math.max(viewport.width + extraLeft, left + width + viewportPadding),
+      height: Math.max(viewport.height + extraTop, top + height + viewportPadding),
+    },
+    extraLeft,
+    extraTop,
+  };
+}
+
+function pointOnImage(event: PointerEvent, rect: DOMRect, image: Size) {
+  return {
+    x: (event.clientX - rect.left) * image.width / rect.width,
+    y: (event.clientY - rect.top) * image.height / rect.height,
+  };
+}
+
+function pointOnScene({ x, y }: Position, calibration: Calibration, image: Size) {
+  return {
+    x: calibration.x + x * calibration.width / image.width,
+    y: calibration.y + y * calibration.height / image.height,
+  };
+}
+
+function selectedCell(alignment: CellAlignment, calibration: Calibration, image: Size, gridSize: number) {
+  const topLeft = pointOnScene({
+    x: Math.min(alignment.first.x, alignment.second.x),
+    y: Math.min(alignment.first.y, alignment.second.y),
+  }, calibration, image);
+  return {
+    x: Math.round(topLeft.x / gridSize) * gridSize,
+    y: Math.round(topLeft.y / gridSize) * gridSize,
+  };
+}
+
+function viewAfterFit(view: Bounds, current: Calibration, fitted: Calibration): Bounds {
+  // Change the camera with the fit so the picture stays still while the grid moves.
+  const scale = fitted.width / current.width;
+  return {
+    minX: fitted.x + (view.minX - current.x) * scale,
+    minY: fitted.y + (view.minY - current.y) * scale,
+    maxX: fitted.x + (view.maxX - current.x) * scale,
+    maxY: fitted.y + (view.maxY - current.y) * scale,
+  };
+}
 
 function readImage(file: File) {
   return new Promise<ImageUpload>((resolve, reject) => {
@@ -38,55 +109,30 @@ function pointsMatch(first: Position, second: Position) {
   return first.x === second.x && first.y === second.y;
 }
 
-function positionOnImage(event: PointerEvent<HTMLImageElement>, image: Size) {
-  const rect = event.currentTarget.getBoundingClientRect();
-  return {
-    x: (event.clientX - rect.left) * image.width / rect.width,
-    y: (event.clientY - rect.top) * image.height / rect.height,
-  };
-}
-
-function gridOnImage(
-  placement: Calibration, fitted: Calibration, image: Size, gridSize: number,
-  alignment?: CellAlignmentInput, first?: Position,
-): GridPreview {
-  const previewPerFoot = placement.width / fitted.width;
-  const project = ({ x, y }: Position) => ({
-    x: placement.x + x * placement.width / image.width,
-    y: placement.y + y * placement.height / image.height,
-  });
-  const firstCorner = alignment?.first ?? first;
-  const secondCorner = alignment?.second;
-  return {
-    origin: { x: placement.x - fitted.x * previewPerFoot, y: placement.y - fitted.y * previewPerFoot },
-    step: gridSize * previewPerFoot,
-    first: firstCorner && project(firstCorner),
-    second: secondCorner && project(secondCorner),
-    cell: firstCorner && secondCorner && project({
-      x: Math.min(firstCorner.x, secondCorner.x),
-      y: Math.min(firstCorner.y, secondCorner.y),
-    }),
-  };
-}
-
 export function SceneEditor({ scene, busy, onClose, onSave }: {
   scene: Scene;
   busy: boolean;
   onClose: () => void;
-  onSave: (calibration: Calibration, baseRevision: string, alignment?: CellAlignmentInput, image?: ImageUpload) => void;
+  onSave: (calibration: Calibration, baseRevision: string, alignment?: CellAlignment, image?: ImageUpload) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const drag = useRef<CornerDrag | null>(null);
+  const resizeDrag = useRef<BackgroundDrag | null>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const scroll = useRef({ left: 0, top: 0, extraLeft: 0, extraTop: 0 });
   const inspection = useRef<AbortController | null>(null);
   const [background] = useState(() => ({
     url: scene.backgroundUrl,
     revision: scene.backgroundRevision,
     calibration: scene.calibration,
     alignment: scene.alignment,
+    view: scene.bounds,
   }));
-  const [alignment, setAlignment] = useState<CellAlignmentInput | undefined>(background.alignment);
+  const [draft, setDraft] = useState<Draft>(background);
+  const [resizePreview, setResizePreview] = useState<Calibration>();
+  const [viewportSize, setViewportSize] = useState<Size>({ width: 0, height: 0 });
   const [first, setFirst] = useState<Position>();
-  const [tentative, setTentative] = useState<CellAlignmentInput>();
+  const [tentative, setTentative] = useState<Draft>();
   const [selectionError, setSelectionError] = useState<string>();
   const [upload, setUpload] = useState<Upload>();
   const [fileError, setFileError] = useState<string>();
@@ -100,104 +146,139 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
     inspection.current?.abort();
     inspection.current = null;
   }, []);
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    const measure = () => setViewportSize({ width: element.clientWidth, height: element.clientHeight });
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    measure();
+    return () => observer.disconnect();
+  }, []);
 
   const url = upload?.url ?? background.url;
   const image = loaded?.url === url ? loaded : undefined;
-  const saved = background.calibration;
-  const base = upload ? initialCalibration(saved, upload.pixels) : saved;
-  const reference = upload ? base : background.alignment?.reference ?? saved;
+  const { alignment, calibration } = draft;
+  const preview = resizePreview ?? tentative?.calibration ?? calibration;
+  const view = tentative?.view ?? draft.view;
+  const bounds = expandBounds(scene.bounds, preview);
+  const layout = frameLayout(view, bounds, viewportSize);
+  const { extraLeft, extraTop } = layout;
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    // Include space for newly reachable coordinates without moving the visible grid.
+    const previous = scroll.current;
+    element.scrollLeft = previous.left + extraLeft - previous.extraLeft;
+    element.scrollTop = previous.top + extraTop - previous.extraTop;
+    scroll.current = { left: element.scrollLeft, top: element.scrollTop, extraLeft, extraTop };
+  }, [extraLeft, extraTop]);
 
-  function fit(candidate: CellAlignmentInput | undefined) {
-    return candidate && image
-      ? calibrationFromCell(candidate.first, candidate.second, image, scene.gridSize, reference, candidate.correctProportions)
-      : undefined;
-  }
+  useEffect(() => {
+    function cancelGesture(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      if (resizeDrag.current) {
+        resizeDrag.current = null;
+        setResizePreview(undefined);
+      }
+    }
 
-  const calibration = fit(alignment) ?? base;
-  const preview = fit(tentative) ?? calibration;
+    window.addEventListener('keydown', cancelGesture);
+    return () => window.removeEventListener('keydown', cancelGesture);
+  }, []);
+
   const savedAlignment = background.alignment;
-  const changed = upload || (alignment && (
+  const saved = background.calibration;
+  const changed = upload || calibration.x !== saved.x || calibration.y !== saved.y
+    || calibration.width !== saved.width || calibration.height !== saved.height || (alignment && (
     !savedAlignment || !pointsMatch(alignment.first, savedAlignment.first)
     || !pointsMatch(alignment.second, savedAlignment.second)
-    || alignment.correctProportions !== savedAlignment.correctProportions
   ));
-  const previewAlignment = tentative ?? alignment;
-  // Keep the image width steady while the draft changes the scene's feet per pixel.
-  const previewHeight = !previewAlignment || (!tentative && !changed)
-    ? base.height
-    : previewAlignment.correctProportions
-      ? base.width * (preview.height / preview.width)
-      : reference.height * (base.width / reference.width);
-  const placement = previewHeight === base.height ? base : { ...base, height: previewHeight };
+  const previewAlignment = tentative?.alignment ?? alignment;
+  const firstCorner = previewAlignment?.first ?? first;
+  const secondCorner = previewAlignment?.second;
+  const cell = draft.cell ?? (!upload && image && savedAlignment
+    ? selectedCell(savedAlignment, saved, image, scene.gridSize) : undefined);
+  const gridPreview: GridPreview | undefined = image && {
+    first: firstCorner && pointOnScene(firstCorner, preview, image),
+    second: secondCorner && pointOnScene(secondCorner, preview, image),
+    cell: tentative?.cell ?? cell,
+  };
   const canEdit = !busy && !checking && image !== undefined && !fileError;
-  const canSave = canEdit && changed && !first && !drag.current;
+  const canSave = canEdit && changed && !first && !drag.current && !resizeDrag.current;
 
-  function candidateAt(position: Position) {
-    return first && { first, second: position, correctProportions: false };
+  function fit(candidate: CellAlignment | undefined): Draft | undefined {
+    if (!candidate || !image) return;
+    const fitted = fitCalibration(candidate, image, scene.gridSize, calibration);
+    if (!fitted) return;
+    return {
+      alignment: candidate,
+      calibration: fitted,
+      view: viewAfterFit(draft.view, calibration, fitted),
+      cell: selectedCell(candidate, fitted, image, scene.gridSize),
+    };
   }
 
   function previewSecondCorner(event: PointerEvent<HTMLImageElement>) {
-    if (!first || !image) return;
-    const candidate = candidateAt(positionOnImage(event, image));
-    setTentative(fit(candidate) ? candidate : undefined);
+    if (!first || !image || resizeDrag.current) return;
+    const second = pointOnImage(event, event.currentTarget.getBoundingClientRect(), image);
+    setTentative(fit({ first, second }));
   }
 
   function selectCorner(event: PointerEvent<HTMLImageElement>) {
     if (!image || event.button !== 0 || !event.isPrimary) return;
     event.preventDefault();
-    const position = positionOnImage(event, image);
+    const position = pointOnImage(event, event.currentTarget.getBoundingClientRect(), image);
     if (!first) {
       setFirst(position);
       return;
     }
 
-    const candidate = candidateAt(position);
-    if (!fit(candidate)) {
+    const next = fit({ first, second: position });
+    if (!next) {
       setTentative(undefined);
       setSelectionError('Выберите противоположный угол клетки на изображении');
       return;
     }
-    setAlignment(candidate);
+    setDraft(next);
     resetSelection();
   }
 
   function resetSelection() {
     drag.current = null;
+    resizeDrag.current = null;
     setFirst(undefined);
     setTentative(undefined);
+    setResizePreview(undefined);
     setSelectionError(undefined);
   }
 
   function startCornerDrag(event: PointerEvent<HTMLSpanElement>, corner: Corner, imageRect: DOMRect) {
-    if (!alignment || drag.current || event.button !== 0 || !event.isPrimary) return;
+    if (!alignment || !image || drag.current || resizeDrag.current || event.button !== 0 || !event.isPrimary) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
+    const point = pointOnImage(event, imageRect, image);
     drag.current = {
-      pointerId: event.pointerId, corner, alignment, imageRect,
-      clientX: event.clientX, clientY: event.clientY,
+      pointerId: event.pointerId, corner,
+      offset: { x: alignment[corner].x - point.x, y: alignment[corner].y - point.y },
     };
-    setTentative(alignment);
+    setTentative(draft);
     setSelectionError(undefined);
   }
 
-  function dragCandidate(event: PointerEvent<HTMLSpanElement>) {
+  function dragCandidate(event: PointerEvent<HTMLSpanElement>, imageRect: DOMRect) {
     const active = drag.current;
-    if (!active || active.pointerId !== event.pointerId || !image) return undefined;
-    const point = active.alignment[active.corner];
-    // Keep using the image's scale at pointer down as correction can resize it in this gesture.
+    if (!active || active.pointerId !== event.pointerId || !image || !alignment) return undefined;
+    const point = pointOnImage(event, imageRect, image);
     return {
-      ...active.alignment,
-      [active.corner]: {
-        x: point.x + (event.clientX - active.clientX) * image.width / active.imageRect.width,
-        y: point.y + (event.clientY - active.clientY) * image.height / active.imageRect.height,
-      },
+      ...alignment,
+      [active.corner]: { x: point.x + active.offset.x, y: point.y + active.offset.y },
     };
   }
 
-  function moveCorner(event: PointerEvent<HTMLSpanElement>) {
+  function moveCorner(event: PointerEvent<HTMLSpanElement>, imageRect: DOMRect) {
     if (drag.current?.pointerId !== event.pointerId) return;
-    const candidate = dragCandidate(event);
-    setTentative(fit(candidate) ? candidate : undefined);
+    setTentative(fit(dragCandidate(event, imageRect)));
   }
 
   function cancelCornerDrag(event: PointerEvent<HTMLSpanElement>) {
@@ -206,21 +287,47 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
     setTentative(undefined);
   }
 
-  function finishCornerDrag(event: PointerEvent<HTMLSpanElement>) {
+  function finishCornerDrag(event: PointerEvent<HTMLSpanElement>, imageRect: DOMRect) {
     if (drag.current?.pointerId !== event.pointerId) return;
-    const candidate = dragCandidate(event);
-    if (fit(candidate)) {
-      setAlignment(candidate);
+    const candidate = dragCandidate(event, imageRect);
+    const next = candidate && alignment && pointsMatch(candidate.first, alignment.first)
+      && pointsMatch(candidate.second, alignment.second) ? draft : fit(candidate);
+    if (next) {
+      setDraft(next);
     } else {
       setSelectionError('Угол остался на месте. Перетащите его в противоположный угол клетки на изображении.');
     }
     cancelCornerDrag(event);
   }
 
+  function startResize(event: PointerEvent<HTMLSpanElement>, handle: ResizeHandle, position: Position) {
+    if (drag.current || resizeDrag.current || event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    resizeDrag.current = { pointerId: event.pointerId, handle, position };
+    setTentative(undefined);
+    setResizePreview(calibration);
+  }
+
+  function resizedAt(event: PointerEvent<HTMLSpanElement>, position: Position) {
+    const active = resizeDrag.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    return resizeCalibration(calibration, active.handle, {
+      x: position.x - active.position.x,
+      y: position.y - active.position.y,
+    });
+  }
+
+  function cancelResize(event: PointerEvent<HTMLSpanElement>) {
+    if (resizeDrag.current?.pointerId !== event.pointerId) return;
+    resizeDrag.current = null;
+    setResizePreview(undefined);
+  }
+
   function resetBackground() {
     resetSelection();
     setUpload(undefined);
-    setAlignment(background.alignment);
+    setDraft(background);
   }
 
   function rejectBackground(message: string) {
@@ -264,7 +371,7 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
 
       const blob = file.slice(0, file.size, result.contentType);
       setUpload({ image, url: URL.createObjectURL(blob), pixels: result.pixels });
-      setAlignment(undefined);
+      setDraft({ calibration: initialCalibration(saved, result.pixels), view: background.view });
     } catch {
       if (!controller.signal.aborted) rejectBackground('Не удалось проверить изображение');
     } finally {
@@ -294,36 +401,54 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
 
   return (
     <div className="table-body with-editor">
-      <main className="map" aria-label="Предпросмотр карты">
-        <SceneMap
-          scene={{ ...scene, backgroundUrl: url, calibration: placement, bounds: expandBounds(scene.bounds, placement) }}
-          gridPreview={image && gridOnImage(placement, preview, image, scene.gridSize, previewAlignment, first)}
-          backgroundInteraction={{
-            selection: canEdit && !alignment ? {
-              onPointerDown: selectCorner,
-              onPointerMove: previewSecondCorner,
-              onPointerLeave: () => setTentative(undefined),
-            } : undefined,
-            corners: canEdit && alignment ? {
-              onPointerDown: startCornerDrag,
-              onPointerMove: moveCorner,
-              onPointerUp: finishCornerDrag,
-              onPointerCancel: cancelCornerDrag,
-            } : undefined,
-          }}
-          onImageLoad={loadImage}
-          onImageError={upload && (() => rejectBackground('Браузер не смог открыть изображение'))}
-        />
+      <main className="map editor-map" aria-label="Предпросмотр карты">
+        <div className="editor-viewport" ref={viewport} tabIndex={0} onScroll={({ currentTarget }) => {
+          scroll.current.left = currentTarget.scrollLeft;
+          scroll.current.top = currentTarget.scrollTop;
+        }}>
+          <div className="editor-canvas" style={layout.canvas}>
+            <SceneMap
+              scene={{ ...scene, backgroundUrl: url, calibration: preview, bounds }}
+              frameStyle={layout.frame}
+              gridPreview={gridPreview}
+              backgroundInteraction={{
+                selection: canEdit && !alignment ? {
+                  onPointerDown: selectCorner,
+                  onPointerMove: previewSecondCorner,
+                  onPointerLeave: () => setTentative(undefined),
+                } : undefined,
+                corners: canEdit && alignment ? {
+                  onPointerDown: startCornerDrag,
+                  onPointerMove: moveCorner,
+                  onPointerUp: finishCornerDrag,
+                  onPointerCancel: cancelCornerDrag,
+                } : undefined,
+                resize: canEdit ? {
+                  onPointerDown: startResize,
+                  onPointerMove: (event, position) => {
+                    const resized = resizedAt(event, position);
+                    if (resized) setResizePreview(resized);
+                  },
+                  onPointerUp: (event, position) => {
+                    const resized = resizedAt(event, position);
+                    if (resized) setDraft({ ...draft, calibration: resized });
+                    cancelResize(event);
+                  },
+                  onPointerCancel: cancelResize,
+                } : undefined,
+              }}
+              onImageLoad={loadImage}
+              onImageError={upload && (() => rejectBackground('Браузер не смог открыть изображение'))}
+            />
+          </div>
+        </div>
       </main>
       <aside className="scene-settings" aria-labelledby="editor-title">
         <h2 id="editor-title">Редактор сцены</h2>
         <form onSubmit={(event) => {
           event.preventDefault();
           if (canSave) {
-            const fitting = alignment && {
-              first: alignment.first, second: alignment.second, correctProportions: alignment.correctProportions,
-            };
-            onSave(calibration, background.revision, fitting, upload?.image);
+            onSave(calibration, background.revision, alignment, upload?.image);
           }
         }}>
           <fieldset disabled={busy}>
@@ -338,14 +463,6 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
               </button>
             )}
             {fileError && <p className="command-error" role="alert">{fileError}</p>}
-            <label className="calibration-checkbox">
-              <input type="checkbox" checked={alignment?.correctProportions ?? false} disabled={!canEdit || !alignment || !!drag.current}
-                onChange={(event) => {
-                  if (alignment) setAlignment({ ...alignment, correctProportions: event.currentTarget.checked });
-                }}
-              />
-              <span>Исправить пропорции фона по клетке</span>
-            </label>
             {canEdit && (
               <p className="calibration-note" role="status">
                 {selectionError ?? (alignment
@@ -353,6 +470,7 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
                   : first ? 'Щёлкните по противоположному углу той же клетки' : 'Щёлкните по первому углу полной клетки')}
               </p>
             )}
+            {canEdit && <p className="calibration-note">Тяните за ручки рамки, чтобы растянуть фон</p>}
             {first && (
               <button type="button" className="secondary-button" onClick={resetSelection}>
                 Сбросить первый угол
