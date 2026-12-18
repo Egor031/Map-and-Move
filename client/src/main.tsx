@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { io, type Socket } from 'socket.io-client';
-import type { CellAlignment } from '../../shared/scene-geometry.js';
+import type { SelectedCell } from '../../shared/scene-geometry.js';
 import { SceneEditor, type ImageUpload } from './scene-editor';
 import { SceneMap, type Calibration, type Position, type Scene, type Token } from './scene-map';
 import './style.css';
@@ -187,14 +187,14 @@ function App() {
   }
 
   async function saveScene(
-    sceneId: string, calibration: Calibration, baseRevision: string, alignment?: CellAlignment, image?: ImageUpload,
+    sceneId: string, calibration: Calibration, baseRevision: string, selectedCell?: SelectedCell, image?: ImageUpload,
   ) {
     if (!editing || !connection.current?.connected || busy) return;
 
     setPending('ack');
     setError(undefined);
     try {
-      const body = JSON.stringify({ id: commandId(), sceneId, calibration, baseRevision, alignment, image });
+      const body = JSON.stringify({ id: commandId(), sceneId, calibration, baseRevision, selectedCell, image });
       const request = () => fetch('/api/scene/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -225,8 +225,8 @@ function App() {
           key={`${editing.scene.id}:${editorVersion}`}
           scene={editing.scene}
           busy={busy}
-          onSave={(calibration, baseRevision, alignment, image) => (
-            saveScene(editing.scene.id, calibration, baseRevision, alignment, image)
+          onSave={(calibration, baseRevision, selectedCell, image) => (
+            saveScene(editing.scene.id, calibration, baseRevision, selectedCell, image)
           )}
           onClose={() => send({ type: 'exit-edit', sceneId: editing.scene.id })}
         />

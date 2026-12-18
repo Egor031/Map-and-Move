@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  calibrationFromCell, expandBounds, fitCalibration, initialCalibration, isValidCalibration,
-  isValidCellAlignment, resizeCalibration,
+  calibrationFromCell, cellCorners, expandBounds, fitCalibration, initialCalibration, isValidCalibration,
+  isValidCellAlignment, resizeCalibration, selectedCellFromAlignment,
 } from './scene-geometry.js';
 
 const pixels = { width: 344, height: 224 };
@@ -104,4 +104,42 @@ test('grid fitting preserves the resized aspect ratio while saved pairs need onl
   assert.ok(!isValidCellAlignment({ first: alignment.first }, image));
   assert.ok(!isValidCellAlignment({ first: alignment.first, second: { x: 23, y: 60 } }, image));
   assert.ok(!isValidCellAlignment({ first: alignment.first, second: { x: 401, y: 60 } }, image));
+});
+
+test('a saved pixel pair restores the old frame and keeps the selected diagonal', () => {
+  const image = { width: 400, height: 360 };
+  const background = { x: -4, y: -7, width: 80, height: 90 };
+  const topRight = { x: 121, y: 53 };
+  const bottomLeft = { x: 84, y: 99 };
+  const selected = selectedCellFromAlignment({ first: topRight, second: bottomLeft }, background, image, gridSize);
+  const reversed = selectedCellFromAlignment({ first: bottomLeft, second: topRight }, background, image, gridSize);
+  assert.deepEqual(selected, { x: 15, y: 5, firstIsRight: true, firstIsBottom: false });
+  assert.deepEqual(cellCorners(selected, gridSize), { first: { x: 20, y: 5 }, second: { x: 15, y: 10 } });
+  assert.deepEqual(cellCorners(reversed, gridSize), { first: { x: 15, y: 10 }, second: { x: 20, y: 5 } });
+});
+
+test('stretching the background can expose a corner without changing the saved cell', () => {
+  const image = { width: 400, height: 360 };
+  const background = { x: -4, y: -7, width: 80, height: 90 };
+  const points = { first: { x: 84, y: 53 }, second: { x: 121, y: 99 } };
+  const selected = selectedCellFromAlignment(points, background, image, gridSize);
+  const resized = resizeCalibration(background, { x: 1, y: 0 }, { x: -59, y: 0 });
+
+  assert.notDeepEqual(selectedCellFromAlignment(points, resized, image, gridSize), selected);
+  const restored = cellCorners(JSON.parse(JSON.stringify(selected)), gridSize);
+  assert.ok(restored.first.x < resized.x + resized.width);
+  assert.ok(restored.second.x > resized.x + resized.width);
+  assert.deepEqual(restored, { first: { x: 15, y: 5 }, second: { x: 20, y: 10 } });
+});
+
+test('dragging a corner keeps the opposite corner aligned when proportions prevent following the pointer', () => {
+  const image = { width: 400, height: 300 };
+  const background = { x: 0, y: 0, width: 40, height: 30 };
+  const fixed = { x: 100, y: 150 };
+  const points = { first: { x: 50, y: 120 }, second: fixed };
+  const fitted = fitCalibration(points, image, gridSize, background, fixed);
+  const selection = selectedCellFromAlignment(points, fitted, image, gridSize, fixed);
+
+  assert.deepEqual(fitted, background);
+  assert.deepEqual(cellCorners(selection, gridSize), { first: { x: 5, y: 10 }, second: { x: 10, y: 15 } });
 });

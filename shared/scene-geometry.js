@@ -39,6 +39,27 @@ export function isValidCellAlignment(alignment, pixels) {
     && first.x !== second.x && first.y !== second.y;
 }
 
+export function selectedCellFromAlignment({ first, second }, calibration, pixels, gridSize, fixedCorner) {
+  const left = Math.min(first.x, second.x);
+  const top = Math.min(first.y, second.y);
+  const { x, y } = fixedCorner ?? { x: left, y: top };
+  const gridX = Math.round((calibration.x + x * calibration.width / pixels.width) / gridSize);
+  const gridY = Math.round((calibration.y + y * calibration.height / pixels.height) / gridSize);
+  return {
+    x: (gridX - (x > left ? 1 : 0)) * gridSize || 0,
+    y: (gridY - (y > top ? 1 : 0)) * gridSize || 0,
+    firstIsRight: first.x > second.x,
+    firstIsBottom: first.y > second.y,
+  };
+}
+
+export function cellCorners({ x, y, firstIsRight, firstIsBottom }, gridSize) {
+  return {
+    first: { x: firstIsRight ? x + gridSize : x, y: firstIsBottom ? y + gridSize : y },
+    second: { x: firstIsRight ? x : x + gridSize, y: firstIsBottom ? y : y + gridSize },
+  };
+}
+
 function nearestStart(corner, feetPerPixel, gridSize, previousStart) {
   const cornerFeet = corner * feetPerPixel;
   // The scene origin can coincide with any grid line at this spacing.
@@ -76,7 +97,7 @@ export function calibrationFromCell(first, second, pixels, gridSize, reference, 
   return correctProportions ? corrected : uncorrected;
 }
 
-export function fitCalibration(alignment, pixels, gridSize, reference) {
+export function fitCalibration(alignment, pixels, gridSize, reference, fixedCorner) {
   if (!isValidCellAlignment(alignment, pixels)) return null;
 
   const { first, second } = alignment;
@@ -84,8 +105,8 @@ export function fitCalibration(alignment, pixels, gridSize, reference) {
   const width = pixels.width * feetPerPixelX;
   const height = reference.height * (width / reference.width);
   const calibration = {
-    x: nearestStart(Math.min(first.x, second.x), feetPerPixelX, gridSize, reference.x),
-    y: nearestStart(Math.min(first.y, second.y), height / pixels.height, gridSize, reference.y),
+    x: nearestStart(fixedCorner?.x ?? Math.min(first.x, second.x), feetPerPixelX, gridSize, reference.x),
+    y: nearestStart(fixedCorner?.y ?? Math.min(first.y, second.y), height / pixels.height, gridSize, reference.y),
     width,
     height,
   };

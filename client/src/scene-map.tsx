@@ -1,5 +1,7 @@
 import { useRef, useState, type CSSProperties, type PointerEvent } from 'react';
-import type { Bounds, Calibration, CellAlignment, Position, ResizeHandle } from '../../shared/scene-geometry.js';
+import {
+  cellCorners, type Bounds, type Calibration, type Position, type ResizeHandle, type SelectedCell,
+} from '../../shared/scene-geometry.js';
 
 export type { Calibration, Position } from '../../shared/scene-geometry.js';
 export type Token = Position & { id: string; name: string };
@@ -11,7 +13,7 @@ export type Scene = {
   bounds: Bounds;
   gridSize: number;
   calibration: Calibration;
-  alignment?: CellAlignment;
+  selectedCell?: SelectedCell;
   tokens: Token[];
 };
 
@@ -30,7 +32,7 @@ export type BackgroundInteraction = {
     onPointerLeave: () => void;
   };
   corners?: {
-    onPointerDown: (event: PointerEvent<HTMLSpanElement>, corner: 'first' | 'second', imageRect: DOMRect) => void;
+    onPointerDown: (event: PointerEvent<HTMLSpanElement>, corner: 'first' | 'second') => void;
     onPointerMove: (event: PointerEvent<HTMLSpanElement>, imageRect: DOMRect) => void;
     onPointerUp: (event: PointerEvent<HTMLSpanElement>, imageRect: DOMRect) => void;
     onPointerCancel: (event: PointerEvent<HTMLSpanElement>) => void;
@@ -45,8 +47,7 @@ export type BackgroundInteraction = {
 
 export type GridPreview = {
   first?: Position;
-  second?: Position;
-  cell?: Position;
+  cell?: SelectedCell;
 };
 
 const resizeHandles = [
@@ -94,6 +95,7 @@ function SceneArtwork({ scene, onImageLoad, onImageError, interaction, gridPrevi
   const gridX = ((-minX % step) / sceneWidth) * 100;
   const gridY = ((-minY % step) / sceneWidth) * 100;
   const { cell } = gridPreview ?? {};
+  const corners = cell && cellCorners(cell, step);
   const imagePosition = {
     left: `${(x - minX) / sceneWidth * 100}%`,
     top: `${(y - minY) / sceneHeight * 100}%`,
@@ -146,7 +148,7 @@ function SceneArtwork({ scene, onImageLoad, onImageError, interaction, gridPrevi
         </div>
       )}
       {(['first', 'second'] as const).map((corner) => {
-        const point = gridPreview?.[corner];
+        const point = corners?.[corner] ?? (corner === 'first' ? gridPreview?.first : undefined);
         if (!point) return null;
 
         return (
@@ -160,10 +162,7 @@ function SceneArtwork({ scene, onImageLoad, onImageError, interaction, gridPrevi
               left: `${(point.x - minX) / sceneWidth * 100}%`,
               top: `${(point.y - minY) / sceneHeight * 100}%`,
             }}
-            onPointerDown={(event) => {
-              const rect = image.current?.getBoundingClientRect();
-              if (rect?.width && rect.height) interaction?.corners?.onPointerDown(event, corner, rect);
-            }}
+            onPointerDown={(event) => interaction?.corners?.onPointerDown(event, corner)}
             onPointerMove={(event) => {
               const rect = image.current?.getBoundingClientRect();
               if (rect?.width && rect.height) interaction?.corners?.onPointerMove(event, rect);

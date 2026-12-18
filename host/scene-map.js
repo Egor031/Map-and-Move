@@ -3,7 +3,10 @@ import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { crc32, inflateSync } from 'node:zlib';
 import sharp from 'sharp';
-import { calibrationFromCell, expandBounds, isValidCalibration, isValidCellAlignment } from '../shared/scene-geometry.js';
+import {
+  calibrationFromCell, expandBounds, isValidCalibration, isValidCellAlignment, maximumOffset, maximumSize,
+  selectedCellFromAlignment,
+} from '../shared/scene-geometry.js';
 
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const jpegSignature = Buffer.from([255, 216, 255]);
@@ -48,6 +51,19 @@ export function readAlignment(value, pixels) {
   const second = readPosition(value.second);
   const alignment = { first, second };
   return first && second && isValidCellAlignment(alignment, pixels) ? alignment : null;
+}
+
+export function readSelectedCell(value, gridSize) {
+  const position = readPosition(value);
+  if (!position) return null;
+  const { x, y } = position;
+  const { firstIsRight, firstIsBottom } = value;
+  // A fixed corner on the grid can leave the opposite side of the cell outside the image.
+  const min = Math.round(-maximumOffset / gridSize) * gridSize - gridSize;
+  const max = Math.round((maximumOffset + maximumSize) / gridSize) * gridSize;
+  if (x % gridSize !== 0 || y % gridSize !== 0 || x < min || x > max || y < min || y > max
+    || typeof firstIsRight !== 'boolean' || typeof firstIsBottom !== 'boolean') return null;
+  return { x, y, firstIsRight, firstIsBottom };
 }
 
 function readLegacyAlignment(value, pixels, gridSize, calibration) {
@@ -246,7 +262,8 @@ export async function loadSceneMap(directory, defaultFile, defaultBounds, gridSi
   }
 
   const {
-    calibration: storedCalibration, revision, bounds: storedBounds, alignment: storedAlignment, contentType: storedType,
+    calibration: storedCalibration, revision, bounds: storedBounds, alignment: storedAlignment,
+    selectedCell: storedCell, contentType: storedType,
   } = JSON.parse(metadata);
   const contentType = storedType === undefined ? pngType : storedType;
   const calibration = readCalibration(storedCalibration);
@@ -262,8 +279,12 @@ export async function loadSceneMap(directory, defaultFile, defaultBounds, gridSi
     ? defaultFile
     : join(directory, `${revision}.${extensions.get(contentType)}`), contentType);
   const { legacyPng, ...savedBackground } = background;
-  let alignment;
-  if (storedAlignment !== undefined) {
+  let selectedCell;
+  if (storedCell !== undefined) {
+    selectedCell = readSelectedCell(storedCell, gridSize);
+    if (!selectedCell) throw new Error('Invalid saved scene cell');
+  } else if (storedAlignment !== undefined) {
+    let alignment;
     if (storedAlignment?.reference !== undefined || storedAlignment?.correctProportions !== undefined) {
       if (storedType === undefined && legacyPng) {
         // Before the MIME type was recorded, PNG points were saved in IHDR coordinates.
@@ -281,8 +302,9 @@ export async function loadSceneMap(directory, defaultFile, defaultBounds, gridSi
       alignment = readAlignment(storedAlignment, background.pixels);
     }
     if (!alignment) throw new Error('Invalid saved scene alignment');
+    selectedCell = selectedCellFromAlignment(alignment, calibration, background.pixels, gridSize);
   }
-  return { revision, calibration, bounds, alignment, ...savedBackground };
+  return { revision, calibration, bounds, selectedCell, ...savedBackground };
 }
 
 function readBounds(value, required) {
@@ -296,7 +318,7 @@ function readBounds(value, required) {
   return { minX, minY, maxX, maxY };
 }
 
-export async function saveSceneMap(directory, previous, calibration, alignment, background) {
+export async function saveSceneMap(directory, previous, calibration, selectedCell, background) {
   const revision = background ? randomUUID() : previous.revision;
   const bounds = expandBounds(previous.bounds, calibration);
   const { image, pixels, contentType } = background ?? previous;
@@ -318,7 +340,7 @@ export async function saveSceneMap(directory, previous, calibration, alignment, 
   await mkdir(directory, { recursive: true });
   try {
     if (background) await writeNew(imagePath, image);
-    await writeNew(temporaryMetadata, JSON.stringify({ revision, calibration, bounds, alignment, contentType }));
+    await writeNew(temporaryMetadata, JSON.stringify({ revision, calibration, bounds, selectedCell, contentType }));
     // The metadata rename commits the scene geometry and the reference to the complete image.
     await rename(temporaryMetadata, metadataPath);
   } catch (error) {
@@ -331,5 +353,5 @@ export async function saveSceneMap(directory, previous, calibration, alignment, 
       console.error('Could not remove the previous scene background:', error);
     });
   }
-  return { revision, calibration, bounds, alignment, image, pixels, contentType };
+  return { revision, calibration, bounds, selectedCell, image, pixels, contentType };
 }

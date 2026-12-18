@@ -7,8 +7,9 @@ import { isIPv4 } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
+import { selectedCellFromAlignment } from '../shared/scene-geometry.js';
 import {
-  loadSceneMap, maximumSaveBodyBytes, readAlignment, readBackgroundUpload, readCalibration, saveSceneMap,
+  loadSceneMap, maximumSaveBodyBytes, readAlignment, readBackgroundUpload, readCalibration, readSelectedCell, saveSceneMap,
 } from './scene-map.js';
 
 const loopback = '127.0.0.1';
@@ -63,7 +64,7 @@ function snapshotFor(session) {
 
   return {
     ...state,
-    scene: { ...scene, alignment: sceneMap.alignment },
+    scene: session.editingSceneId === activeScene.id ? { ...scene, selectedCell: sceneMap.selectedCell } : scene,
     editingSceneId: session.editingSceneId,
     players: Array.from(players.values(), (player) => ({
       id: player.id,
@@ -343,13 +344,22 @@ function createEntrance({ hostname, port, role, index }) {
           const background = command.image === undefined ? undefined : await readBackgroundUpload(command.image);
           if (background && 'error' in background) return reply.code(400).send({ ok: false, error: background.error });
           const { pixels } = background ?? sceneMap;
-          const alignment = command.alignment === undefined ? undefined : readAlignment(command.alignment, pixels);
-          if (alignment === null) {
+          let selectedCell;
+          if (command.selectedCell !== undefined) {
+            if (command.alignment !== undefined) {
+              return reply.code(400).send({ ok: false, error: 'Некорректная подгонка сетки' });
+            }
+            selectedCell = readSelectedCell(command.selectedCell, activeScene.gridSize);
+          } else if (command.alignment !== undefined) {
+            const alignment = readAlignment(command.alignment, pixels);
+            selectedCell = alignment && selectedCellFromAlignment(alignment, calibration, pixels, activeScene.gridSize);
+          }
+          if (selectedCell === null) {
             return reply.code(400).send({ ok: false, error: 'Некорректная подгонка сетки' });
           }
 
           try {
-            sceneMap = await saveSceneMap(sceneDataDirectory, sceneMap, calibration, alignment, background);
+            sceneMap = await saveSceneMap(sceneDataDirectory, sceneMap, calibration, selectedCell, background);
           } catch (error) {
             console.error('Could not save the scene map:', error);
             return reply.code(500).send({ ok: false, error: 'Не удалось сохранить карту' });
