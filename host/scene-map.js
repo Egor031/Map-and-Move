@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { crc32, inflateSync } from 'node:zlib';
+import { expandBounds, isValidCalibration } from '../shared/scene-geometry.js';
 
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const maximumImageBytes = 12 * 1024 * 1024;
@@ -13,12 +14,8 @@ const colorChannels = new Map([[0, 1], [2, 3], [3, 1], [4, 2], [6, 4]]);
 export function readCalibration(value) {
   if (!value || Array.isArray(value)) return null;
   const { x, y, width, height } = value;
-  const positionIsValid = (number) => Number.isFinite(number) && Math.abs(number) <= 10000;
-  const dimensionIsValid = (number) => Number.isFinite(number) && number >= 0.1 && number <= 10000;
-  if (!positionIsValid(x) || !positionIsValid(y) || !dimensionIsValid(width) || !dimensionIsValid(height)) {
-    return null;
-  }
-  return { x, y, width, height };
+  const calibration = { x, y, width, height };
+  return isValidCalibration(calibration) ? calibration : null;
 }
 
 function pngPasses(header) {
@@ -122,27 +119,49 @@ function isBackgroundRevision(value) {
   return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 }
 
-export async function loadSceneMap(directory, defaultFile, defaultCalibration) {
+export async function loadSceneMap(directory, defaultFile, defaultBounds) {
   let metadata;
   try {
     metadata = await readFile(join(directory, 'scene-map.json'), 'utf8');
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    return { revision: defaultRevision, calibration: defaultCalibration, image: await readFile(defaultFile) };
+    const { minX, minY, maxX, maxY } = defaultBounds;
+    return {
+      revision: defaultRevision,
+      calibration: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
+      bounds: defaultBounds,
+      image: await readFile(defaultFile),
+    };
   }
 
-  const { calibration: storedCalibration, revision } = JSON.parse(metadata);
+  const { calibration: storedCalibration, revision, bounds: storedBounds } = JSON.parse(metadata);
   const calibration = readCalibration(storedCalibration);
   if (!calibration || (revision !== defaultRevision && !isBackgroundRevision(revision))) {
     throw new Error('Invalid saved scene map');
   }
+  const requiredBounds = expandBounds(defaultBounds, calibration);
+  // Maps saved before scene boundaries were recorded can extend beyond the initial area.
+  const bounds = storedBounds === undefined ? requiredBounds : readBounds(storedBounds, requiredBounds);
+  if (!bounds) throw new Error('Invalid saved scene bounds');
   const image = await readFile(revision === defaultRevision ? defaultFile : join(directory, `${revision}.png`));
   if (!isPng(image)) throw new Error('Invalid saved scene background');
-  return { revision, calibration, image };
+  return { revision, calibration, bounds, image };
+}
+
+function readBounds(value, required) {
+  if (!value || Array.isArray(value)) return null;
+  const { minX, minY, maxX, maxY } = value;
+  if (![minX, minY, maxX, maxY].every(Number.isFinite)) return null;
+  if (!Number.isFinite(maxX - minX) || !Number.isFinite(maxY - minY)
+    || minX > required.minX || minY > required.minY || maxX < required.maxX || maxY < required.maxY) {
+    return null;
+  }
+  return { minX, minY, maxX, maxY };
 }
 
 export async function saveSceneMap(directory, previous, calibration, image) {
   const revision = image ? randomUUID() : previous.revision;
+  const bounds = expandBounds(previous.bounds, calibration);
   const imagePath = join(directory, `${revision}.png`);
   const metadataPath = join(directory, 'scene-map.json');
   const temporaryMetadata = join(directory, `${randomUUID()}.tmp`);
@@ -161,8 +180,8 @@ export async function saveSceneMap(directory, previous, calibration, image) {
   await mkdir(directory, { recursive: true });
   try {
     if (image) await writeNew(imagePath, image);
-    await writeNew(temporaryMetadata, JSON.stringify({ revision, calibration }));
-    // The metadata rename commits both the calibration and the reference to the complete image.
+    await writeNew(temporaryMetadata, JSON.stringify({ revision, calibration, bounds }));
+    // The metadata rename commits the scene geometry and the reference to the complete image.
     await rename(temporaryMetadata, metadataPath);
   } catch (error) {
     await Promise.allSettled(created.map((path) => rm(path, { force: true })));
@@ -174,5 +193,5 @@ export async function saveSceneMap(directory, previous, calibration, image) {
       console.error('Could not remove the previous scene background:', error);
     });
   }
-  return { revision, calibration, image: image ?? previous.image };
+  return { revision, calibration, bounds, image: image ?? previous.image };
 }

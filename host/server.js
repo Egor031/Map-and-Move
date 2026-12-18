@@ -25,14 +25,13 @@ const sceneDataDirectory = resolve(process.env.MM_SCENE_DATA_DIR || fileURLToPat
 const activeScene = {
   id: 'forest-watchtower',
   name: 'Лесная сторожевая башня',
-  width: 90,
-  height: 60,
   gridSize: 5,
   tokens: [
     { id: 'scout', name: 'Разведчик', x: 32, y: 37 },
     { id: 'guard', name: 'Страж', x: 57, y: 38 },
   ],
 };
+const initialSceneBounds = { minX: 0, minY: 0, maxX: 90, maxY: 60 };
 const backgroundPaths = { master: '/scene/background', player: '/player/background' };
 const players = new Map();
 const entrances = [];
@@ -46,8 +45,12 @@ function snapshotFor(session) {
     return { ...state, assignment: 'pending' };
   }
 
+  const { bounds } = sceneMap;
   const scene = {
     ...activeScene,
+    bounds,
+    width: bounds.maxX - bounds.minX,
+    height: bounds.maxY - bounds.minY,
     calibration: sceneMap.calibration,
     backgroundRevision: sceneMap.revision,
     backgroundUrl: `/api${backgroundPaths[session.role]}?revision=${sceneMap.revision}`,
@@ -81,8 +84,8 @@ function isIdentifier(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 128 && !/[^a-z0-9_-]/i.test(value);
 }
 
-function isMapCoordinate(value, maximum) {
-  return Number.isFinite(value) && value >= 0 && value <= maximum;
+function isMapCoordinate(value, minimum, maximum) {
+  return Number.isFinite(value) && value >= minimum && value <= maximum;
 }
 
 function enqueueEditorOperation(operation) {
@@ -120,9 +123,6 @@ function processCommand(session, command, acknowledge) {
     if (!isIdentifier(command.playerId)) return reject('Некорректный игрок');
   } else if (command.type === 'move') {
     if (session.role !== 'player') return reject('Перемещать токен может назначенный игрок');
-    if (!isMapCoordinate(command.x, activeScene.width) || !isMapCoordinate(command.y, activeScene.height)) {
-      return reject('Координаты за пределами карты');
-    }
   } else {
     return reject('Неизвестная команда');
   }
@@ -142,6 +142,10 @@ function processCommand(session, command, acknowledge) {
       player.tokenId = command.tokenId;
     } else {
       if (session.tokenId !== command.tokenId) return reject('Можно перемещать только свой токен');
+      const { minX, minY, maxX, maxY } = sceneMap.bounds;
+      if (!isMapCoordinate(command.x, minX, maxX) || !isMapCoordinate(command.y, minY, maxY)) {
+        return reject('Координаты за пределами карты');
+      }
       const token = activeScene.tokens.find(({ id }) => id === command.tokenId);
       token.x = command.x;
       token.y = command.y;
@@ -340,7 +344,7 @@ function createEntrance({ hostname, port, role, index }) {
 
 const [index, savedSceneMap] = await Promise.all([
   readFile(clientIndex),
-  loadSceneMap(sceneDataDirectory, backgroundFile, { x: 0, y: 0, width: activeScene.width, height: activeScene.height }),
+  loadSceneMap(sceneDataDirectory, backgroundFile, initialSceneBounds),
 ]);
 sceneMap = savedSceneMap;
 const player = createEntrance({ hostname: playerIp ?? 'localhost', port: playerPort, role: 'player', index });
