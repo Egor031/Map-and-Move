@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  calibrationFromCell, cellCorners, expandBounds, fitCalibration, initialCalibration, isValidCalibration,
-  isValidCellAlignment, resizeCalibration, selectedCellFromAlignment,
+  calibrationFromCell, calibrationInInitialGrid, cellCorners, expandBounds, fitCalibration, gridAfterFit,
+  gridDragTransform, initialCalibration, initialGrid, isValidCalibration, isValidCellAlignment, isValidEditorGeometry,
+  placeBackground, resetBackgroundCalibration, resizeCalibration, selectedCellFromAlignment, transformCalibration,
 } from './scene-geometry.js';
 
 const pixels = { width: 344, height: 224 };
@@ -142,4 +143,71 @@ test('dragging a corner keeps the opposite corner aligned when proportions preve
 
   assert.deepEqual(fitted, background);
   assert.deepEqual(cellCorners(selection, gridSize), { first: { x: 5, y: 10 }, second: { x: 10, y: 15 } });
+});
+
+test('moving the center translates the whole grid over a stationary background', () => {
+  const cell = { x: 10, y: 20 };
+  const delta = { x: 2.5, y: -3.25 };
+  const transform = gridDragTransform(cell, gridSize, { x: 0, y: 0 }, delta);
+  const stretched = { x: -12, y: 3, width: 90, height: 35 };
+  const fitted = transformCalibration(stretched, transform);
+  const reset = gridAfterFit(initialGrid, stretched, fitted);
+
+  assert.deepEqual(fitted, { x: -14.5, y: 6.25, width: 90, height: 35 });
+  assert.deepEqual(calibrationInInitialGrid(fitted, reset), stretched);
+  assert.deepEqual(calibrationInInitialGrid({ ...cell, width: gridSize, height: gridSize }, reset), {
+    x: 12.5, y: 16.75, width: gridSize, height: gridSize,
+  });
+});
+
+test('each corner projects movement to its diagonal and holds the opposite corner', () => {
+  const cell = { x: 20, y: -15, width: gridSize, height: gridSize };
+  for (const x of [-1, 1]) {
+    for (const y of [-1, 1]) {
+      for (const distance of [-3, 5]) {
+        const transform = gridDragTransform(cell, gridSize, { x, y }, { x: x * (distance + 2), y: y * (distance - 2) });
+        const preview = calibrationInInitialGrid(cell, transform);
+        assert.equal(preview.width, gridSize + distance);
+        assert.equal(preview.height, gridSize + distance);
+        assert.ok(Math.abs(preview.x + (x < 0 ? preview.width : 0) - (cell.x + (x < 0 ? gridSize : 0))) < 1e-12);
+        assert.ok(Math.abs(preview.y + (y < 0 ? preview.height : 0) - (cell.y + (y < 0 ? gridSize : 0))) < 1e-12);
+      }
+    }
+  }
+  assert.equal(gridDragTransform(cell, gridSize, { x: 1, y: 1 }, { x: -7, y: -5 }), null);
+});
+
+test('both reset orders restore the same original placement and grid', () => {
+  const source = { width: 421, height: 318 };
+  const initial = placeBackground(originalCalibration, source, initialGrid);
+  const stretched = resizeCalibration(initial, { x: -1, y: 1 }, { x: -13, y: 4 });
+  const fitted = transformCalibration(stretched, { x: 7, y: -0.5, scale: 0.5 });
+  const grid = gridAfterFit(initialGrid, stretched, fitted);
+  const restoredBackground = resetBackgroundCalibration(fitted, source, grid, initial);
+
+  assert.deepEqual(calibrationInInitialGrid(restoredBackground, grid), initial);
+  const gridFirst = calibrationInInitialGrid(fitted, grid);
+  assert.deepEqual(gridFirst, stretched);
+  assert.deepEqual(resetBackgroundCalibration(gridFirst, source, initialGrid, initial), initial);
+  assert.deepEqual(resetBackgroundCalibration(stretched, source, initialGrid), {
+    ...stretched, height: stretched.width * source.height / source.width,
+  });
+});
+
+test('calibration limits apply to both reset states, including small roundoff at an exact limit', () => {
+  const frame = { x: -10000, y: 10000, width: 10000, height: 0.1 };
+  const transform = { x: 10000, y: -5000, scale: 0.5 };
+  const small = { x: 5000, y: 0, width: 5000, height: 0.1 };
+  assert.ok(isValidEditorGeometry(small, transform));
+  assert.ok(!isValidEditorGeometry(small, transform, frame));
+  assert.ok(!isValidEditorGeometry(small, { ...transform, x: 10000.00001 }));
+  assert.ok(!isValidEditorGeometry(small, { ...transform, scale: -1 }));
+  assert.ok(!isValidEditorGeometry(small, transform, { x: -9000, y: 0, width: 10000.01, height: 20 }));
+  assert.ok(isValidEditorGeometry(small, initialGrid, frame));
+
+  const enlarged = resizeCalibration(small, { x: 1, y: 0 }, { x: 500, y: 0 }, transform);
+  assert.deepEqual(enlarged, small);
+  const original = { x: 0, y: 0, width: 1, height: 0.1 };
+  assert.equal(transformCalibration(original, { x: 0, y: 0, scale: 1 - Number.EPSILON }).height, 0.1);
+  assert.deepEqual(resetBackgroundCalibration(small, { width: 50, height: 100 }, transform), { ...small, height: 5000 });
 });

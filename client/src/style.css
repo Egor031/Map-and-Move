@@ -175,7 +175,8 @@ body {
   cursor: nesw-resize;
 }
 
-.calibration-corner {
+.calibration-corner,
+.calibration-handle {
   position: absolute;
   z-index: 1;
   width: 0.6rem;
@@ -187,18 +188,33 @@ body {
   box-shadow: 0 0 0 1px #000b;
 }
 
-.calibration-corner[data-draggable="true"] {
+.calibration-handle {
+  box-sizing: border-box;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-color: #132822;
+  background: #a7dfca;
+}
+
+.calibration-handle[data-grid-handle="center"] {
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 0.2rem;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.calibration-handle[data-draggable="true"] {
   pointer-events: auto;
   cursor: grab;
   touch-action: none;
 }
 
-.calibration-corner[data-draggable="true"]:hover {
+.calibration-handle[data-draggable="true"]:hover {
   background: #193a32;
   box-shadow: 0 0 0 2px #a7dfca;
 }
 
-.calibration-corner[data-draggable="true"]:active {
+.calibration-handle[data-draggable="true"]:active {
   cursor: grabbing;
 }
 

@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
 import { selectedCellFromAlignment } from '../shared/scene-geometry.js';
 import {
-  loadSceneMap, maximumSaveBodyBytes, readAlignment, readBackgroundUpload, readCalibration, readSelectedCell, saveSceneMap,
+  loadSceneMap, maximumSaveBodyBytes, readAlignment, readBackgroundUpload, readCalibration, readEditorGeometry, readSelectedCell,
+  saveSceneMap,
 } from './scene-map.js';
 
 const loopback = '127.0.0.1';
@@ -64,7 +65,9 @@ function snapshotFor(session) {
 
   return {
     ...state,
-    scene: session.editingSceneId === activeScene.id ? { ...scene, selectedCell: sceneMap.selectedCell } : scene,
+    scene: session.editingSceneId === activeScene.id ? {
+      ...scene, selectedCell: sceneMap.selectedCell, gridReset: sceneMap.gridReset, backgroundReset: sceneMap.backgroundReset,
+    } : scene,
     editingSceneId: session.editingSceneId,
     players: Array.from(players.values(), (player) => ({
       id: player.id,
@@ -357,9 +360,11 @@ function createEntrance({ hostname, port, role, index }) {
           if (selectedCell === null) {
             return reply.code(400).send({ ok: false, error: 'Некорректная подгонка сетки' });
           }
+          const geometry = readEditorGeometry(command, sceneMap, calibration, background);
+          if (!geometry) return reply.code(400).send({ ok: false, error: 'Некорректные данные для сброса карты' });
 
           try {
-            sceneMap = await saveSceneMap(sceneDataDirectory, sceneMap, calibration, selectedCell, background);
+            sceneMap = await saveSceneMap(sceneDataDirectory, sceneMap, calibration, selectedCell, background, geometry);
           } catch (error) {
             console.error('Could not save the scene map:', error);
             return reply.code(500).send({ ok: false, error: 'Не удалось сохранить карту' });
