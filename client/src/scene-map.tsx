@@ -66,9 +66,10 @@ function dragPosition(event: PointerEvent<HTMLDivElement>, drag: Drag, bounds: B
   };
 }
 
-function SceneArtwork({ scene, onImageLoad, interaction, gridPreview }: {
+function SceneArtwork({ scene, onImageLoad, onImageError, interaction, gridPreview }: {
   scene: Scene;
   onImageLoad?: (width: number, height: number) => void;
+  onImageError?: () => void;
   interaction?: BackgroundInteraction;
   gridPreview?: GridPreview;
 }) {
@@ -104,7 +105,10 @@ function SceneArtwork({ scene, onImageLoad, interaction, gridPreview }: {
           onPointerMove={interaction?.selection?.onPointerMove}
           onPointerLeave={interaction?.selection?.onPointerLeave}
           onLoad={({ currentTarget: image }) => onImageLoad?.(image.naturalWidth, image.naturalHeight)}
-          onError={() => setUnavailable(true)}
+          onError={() => {
+            setUnavailable(true);
+            onImageError?.();
+          }}
         />
       )}
       <div
@@ -161,12 +165,13 @@ function SceneArtwork({ scene, onImageLoad, interaction, gridPreview }: {
   );
 }
 
-export function SceneMap({ scene, tokenId, busy, onMove, onImageLoad, backgroundInteraction, gridPreview }: {
+export function SceneMap({ scene, tokenId, busy, onMove, onImageLoad, onImageError, backgroundInteraction, gridPreview }: {
   scene: Scene;
   tokenId?: string;
   busy?: boolean;
   onMove?: (tokenId: string, position: Position) => void;
   onImageLoad?: (width: number, height: number) => void;
+  onImageError?: () => void;
   backgroundInteraction?: BackgroundInteraction;
   gridPreview?: GridPreview;
 }) {
@@ -238,6 +243,7 @@ export function SceneMap({ scene, tokenId, busy, onMove, onImageLoad, background
         key={scene.backgroundUrl}
         scene={scene}
         onImageLoad={onImageLoad}
+        onImageError={onImageError}
         interaction={backgroundInteraction}
         gridPreview={gridPreview}
       />

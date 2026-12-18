@@ -6,11 +6,11 @@ import {
 import { SceneMap, type GridPreview, type Scene } from './scene-map';
 
 const maximumFileSize = 12 * 1024 * 1024;
-const maximumImageSide = 8192;
-const maximumImageArea = 16 * 1024 * 1024;
 const displayNumber = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
 
-type Upload = { file: File; url: string };
+export type ImageUpload = { base64: string };
+type Upload = { image: ImageUpload; url: string; pixels: Size };
+type Inspection = { ok: true; pixels: Size; contentType: string } | { ok: false; error: string };
 type LoadedImage = Size & { url: string };
 type Corner = 'first' | 'second';
 type CornerDrag = {
@@ -21,6 +21,18 @@ type CornerDrag = {
   clientY: number;
   imageRect: DOMRect;
 };
+
+function readImage(file: File) {
+  return new Promise<ImageUpload>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const data = String(reader.result);
+      resolve({ base64: data.slice(data.indexOf(',') + 1) });
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
 
 function pointsMatch(first: Position, second: Position) {
   return first.x === second.x && first.y === second.y;
@@ -61,10 +73,11 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
   scene: Scene;
   busy: boolean;
   onClose: () => void;
-  onSave: (calibration: Calibration, baseRevision: string, alignment?: CellAlignmentInput, image?: File) => void;
+  onSave: (calibration: Calibration, baseRevision: string, alignment?: CellAlignmentInput, image?: ImageUpload) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const drag = useRef<CornerDrag | null>(null);
+  const inspection = useRef<AbortController | null>(null);
   const [background] = useState(() => ({
     url: scene.backgroundUrl,
     revision: scene.backgroundRevision,
@@ -77,19 +90,21 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
   const [selectionError, setSelectionError] = useState<string>();
   const [upload, setUpload] = useState<Upload>();
   const [fileError, setFileError] = useState<string>();
+  const [checking, setChecking] = useState(false);
   const [loaded, setLoaded] = useState<LoadedImage>();
 
   useEffect(() => {
     if (upload) return () => URL.revokeObjectURL(upload.url);
   }, [upload]);
+  useEffect(() => () => {
+    inspection.current?.abort();
+    inspection.current = null;
+  }, []);
 
   const url = upload?.url ?? background.url;
   const image = loaded?.url === url ? loaded : undefined;
-  const imageTooLarge = upload && image && (
-    image.width > maximumImageSide || image.height > maximumImageSide || image.width * image.height > maximumImageArea
-  );
   const saved = background.calibration;
-  const base = upload && image && !imageTooLarge ? initialCalibration(saved, image) : saved;
+  const base = upload ? initialCalibration(saved, upload.pixels) : saved;
   const reference = upload ? base : background.alignment?.reference ?? saved;
 
   function fit(candidate: CellAlignmentInput | undefined) {
@@ -114,7 +129,7 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
       ? base.width * (preview.height / preview.width)
       : reference.height * (base.width / reference.width);
   const placement = previewHeight === base.height ? base : { ...base, height: previewHeight };
-  const canEdit = !busy && image !== undefined && !imageTooLarge && !fileError;
+  const canEdit = !busy && !checking && image !== undefined && !fileError;
   const canSave = canEdit && changed && !first && !drag.current;
 
   function candidateAt(position: Position) {
@@ -202,31 +217,78 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
     cancelCornerDrag(event);
   }
 
-  function chooseFile(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.currentTarget.files?.[0];
-    if (!file) return;
-    resetSelection();
-
-    if (file.type !== 'image/png' && !/\.png$/i.test(file.name)) {
-      setUpload(undefined);
-      setAlignment(background.alignment);
-      setFileError('Выберите изображение в формате PNG');
-    } else if (file.size === 0 || file.size > maximumFileSize) {
-      setUpload(undefined);
-      setAlignment(background.alignment);
-      setFileError('Размер PNG должен быть от 1 байта до 12 МиБ');
-    } else {
-      setUpload({ file, url: URL.createObjectURL(file) });
-      setAlignment(undefined);
-      setFileError(undefined);
-    }
-  }
-
-  function keepBackground() {
-    if (input.current) input.current.value = '';
+  function resetBackground() {
     resetSelection();
     setUpload(undefined);
     setAlignment(background.alignment);
+  }
+
+  function rejectBackground(message: string) {
+    resetBackground();
+    if (input.current) input.current.value = '';
+    setFileError(message);
+  }
+
+  async function chooseFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    if (!file) return;
+    inspection.current?.abort();
+
+    if (file.size === 0 || file.size > maximumFileSize) {
+      inspection.current = null;
+      setChecking(false);
+      rejectBackground('Размер файла должен быть от 1 байта до 12 МиБ');
+      return;
+    }
+
+    const controller = new AbortController();
+    inspection.current = controller;
+    resetBackground();
+    setFileError(undefined);
+    setChecking(true);
+    try {
+      const image = await readImage(file);
+      if (controller.signal.aborted) return;
+      const response = await fetch('/api/scene/background/inspect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+        body: JSON.stringify({ sceneId: scene.id, image }),
+      });
+      const result: Inspection = await response.json();
+      if (controller.signal.aborted) return;
+      if (result.ok !== true) {
+        rejectBackground(result.error || 'Хост не подтвердил проверку изображения');
+        return;
+      }
+
+      const blob = file.slice(0, file.size, result.contentType);
+      setUpload({ image, url: URL.createObjectURL(blob), pixels: result.pixels });
+      setAlignment(undefined);
+    } catch {
+      if (!controller.signal.aborted) rejectBackground('Не удалось проверить изображение');
+    } finally {
+      if (inspection.current === controller) {
+        inspection.current = null;
+        setChecking(false);
+      }
+    }
+  }
+
+  function loadImage(width: number, height: number) {
+    if (upload && (width !== upload.pixels.width || height !== upload.pixels.height)) {
+      rejectBackground('Размер изображения в браузере отличается от размера, определённого хостом');
+      return;
+    }
+    setLoaded({ url, width, height });
+  }
+
+  function keepBackground() {
+    inspection.current?.abort();
+    inspection.current = null;
+    setChecking(false);
+    if (input.current) input.current.value = '';
+    resetBackground();
     setFileError(undefined);
   }
 
@@ -249,7 +311,8 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
               onPointerCancel: cancelCornerDrag,
             } : undefined,
           }}
-          onImageLoad={(width, height) => setLoaded({ url, width, height })}
+          onImageLoad={loadImage}
+          onImageError={upload && (() => rejectBackground('Браузер не смог открыть изображение'))}
         />
       </main>
       <aside className="scene-settings" aria-labelledby="editor-title">
@@ -260,24 +323,21 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
             const fitting = alignment && {
               first: alignment.first, second: alignment.second, correctProportions: alignment.correctProportions,
             };
-            onSave(calibration, background.revision, fitting, upload?.file);
+            onSave(calibration, background.revision, fitting, upload?.image);
           }
         }}>
           <fieldset disabled={busy}>
             <legend>Фон и сетка</legend>
             <label className="background-field">
-              <span>Фон (PNG)</span>
-              <input ref={input} type="file" accept=".png,image/png" onChange={chooseFile} />
+              <span>Фон (PNG, JPEG, статичный WebP)</span>
+              <input ref={input} type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" onChange={chooseFile} />
             </label>
-            {(upload || fileError) && (
+            {(upload || fileError || checking) && (
               <button type="button" className="secondary-button" onClick={keepBackground}>
                 Оставить прежний фон
               </button>
             )}
             {fileError && <p className="command-error" role="alert">{fileError}</p>}
-            {imageTooLarge && (
-              <p className="command-error" role="alert">Допускается до 8192 пикселей на сторону и до 16 777 216 пикселей всего</p>
-            )}
             <label className="calibration-checkbox">
               <input type="checkbox" checked={alignment?.correctProportions ?? false} disabled={!canEdit || !alignment || !!drag.current}
                 onChange={(event) => {
@@ -303,9 +363,10 @@ export function SceneEditor({ scene, busy, onClose, onSave }: {
             </p>
           </fieldset>
           <p className="save-status" role="status">
-            {!upload && background.revision !== scene.backgroundRevision
-              ? 'Сохранённый фон изменился. Откройте редактор заново для калибровки.'
-              : changed || first ? 'Изменения пока видны только в редакторе' : 'Показана сохранённая карта'}
+            {checking ? 'Хост проверяет изображение…'
+              : !upload && background.revision !== scene.backgroundRevision
+                ? 'Сохранённый фон изменился. Откройте редактор заново для калибровки.'
+                : changed || first ? 'Изменения пока видны только в редакторе' : 'Показана сохранённая карта'}
           </p>
           <div className="editor-actions">
             <button type="submit" className="primary-button" disabled={!canSave}>Сохранить</button>

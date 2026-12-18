@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { io, type Socket } from 'socket.io-client';
 import type { CellAlignmentInput } from '../../shared/scene-geometry.js';
-import { SceneEditor } from './scene-editor';
+import { SceneEditor, type ImageUpload } from './scene-editor';
 import { SceneMap, type Calibration, type Position, type Scene, type Token } from './scene-map';
 import './style.css';
 
@@ -112,18 +112,6 @@ function commandId() {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function readImage(file: File) {
-  return new Promise<{ base64: string }>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const data = String(reader.result);
-      resolve({ base64: data.slice(data.indexOf(',') + 1) });
-    };
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
-
 function App() {
   const connection = useRef<TableSocket | null>(null);
   const [view, setView] = useState<View>({ status: 'connecting' });
@@ -199,14 +187,13 @@ function App() {
   }
 
   async function saveScene(
-    sceneId: string, calibration: Calibration, baseRevision: string, alignment?: CellAlignmentInput, file?: File,
+    sceneId: string, calibration: Calibration, baseRevision: string, alignment?: CellAlignmentInput, image?: ImageUpload,
   ) {
     if (!editing || !connection.current?.connected || busy) return;
 
     setPending('ack');
     setError(undefined);
     try {
-      const image = file && await readImage(file);
       const body = JSON.stringify({ id: commandId(), sceneId, calibration, baseRevision, alignment, image });
       const request = () => fetch('/api/scene/save', {
         method: 'POST',

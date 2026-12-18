@@ -295,10 +295,26 @@ function createEntrance({ hostname, port, role, index }) {
       if (revision !== undefined && revision !== sceneMap.revision) {
         return reply.code(404).send({ error: 'Background revision not found' });
       }
-      return reply.type('image/png').send(sceneMap.image);
+      return reply.type(sceneMap.contentType).send(sceneMap.image);
     });
 
     if (role === 'master') {
+      api.post('/scene/background/inspect', { bodyLimit: maximumSaveBodyBytes }, async (request, reply) => {
+        const session = getSession(request);
+        if (request.body?.sceneId !== activeScene.id) {
+          return reply.code(400).send({ ok: false, error: 'Сцена не найдена' });
+        }
+        return enqueueEditorOperation(async () => {
+          if (session.editingSceneId !== activeScene.id) {
+            return reply.code(403).send({ ok: false, error: 'Откройте редактор сцены' });
+          }
+          const background = await readBackgroundUpload(request.body.image);
+          if ('error' in background) return reply.code(400).send({ ok: false, error: background.error });
+          const { pixels, contentType } = background;
+          return { ok: true, pixels, contentType };
+        });
+      });
+
       api.post('/scene/save', { bodyLimit: maximumSaveBodyBytes }, async (request, reply) => {
         const command = request.body;
         const session = getSession(request);
@@ -316,9 +332,7 @@ function createEntrance({ hostname, port, role, index }) {
           const calibration = readCalibration(command.calibration);
           if (!calibration) return reply.code(400).send({ ok: false, error: 'Некорректная калибровка карты' });
 
-          const background = command.image === undefined ? undefined : readBackgroundUpload(command.image);
-          if (background === null) return reply.code(400).send({ ok: false, error: 'Некорректное изображение PNG' });
-          if (!background) {
+          if (command.image === undefined || command.baseRevision !== undefined) {
             if (typeof command.baseRevision !== 'string') {
               return reply.code(400).send({ ok: false, error: 'Не указана версия фона сцены' });
             }
@@ -327,6 +341,8 @@ function createEntrance({ hostname, port, role, index }) {
             }
           }
 
+          const background = command.image === undefined ? undefined : await readBackgroundUpload(command.image);
+          if (background && 'error' in background) return reply.code(400).send({ ok: false, error: background.error });
           const { pixels } = background ?? sceneMap;
           const reference = background
             ? initialCalibration(sceneMap.calibration, pixels)
