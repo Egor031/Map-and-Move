@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { crc32, inflateSync } from 'node:zlib';
 import sharp from 'sharp';
@@ -266,7 +266,7 @@ async function loadBackground(path, contentType) {
   return background;
 }
 
-export async function loadSceneMap(directory, defaultFile, defaultBounds, gridSize) {
+export async function loadLegacySceneMap(directory, defaultFile, defaultBounds, gridSize) {
   let metadata;
   try {
     metadata = await readFile(join(directory, 'scene-map.json'), 'utf8');
@@ -280,24 +280,35 @@ export async function loadSceneMap(directory, defaultFile, defaultBounds, gridSi
       sceneVersion: defaultSceneVersion,
       calibration,
       bounds: defaultBounds,
+      selectedCell: undefined,
       gridReset: initialGrid,
       backgroundReset: calibration,
       markup,
       artwork: sceneMarkupArtwork(markup),
+      legacyBackground: undefined,
       ...await loadBackground(defaultFile, pngType),
     };
   }
 
+  return loadSceneMap(directory, defaultFile, defaultBounds, gridSize, JSON.parse(metadata), true);
+}
+
+export function backgroundPath(directory, { revision, contentType }) {
+  return join(directory, `${revision}.${extensions.get(contentType)}`);
+}
+
+export async function loadSceneMap(directory, defaultFile, defaultBounds, gridSize, metadata, legacy = false) {
   const {
     calibration: storedCalibration, revision, bounds: storedBounds, alignment: storedAlignment,
     selectedCell: storedCell, contentType: storedType, gridReset: storedGrid, backgroundReset: storedBackgroundReset,
-    sceneVersion: storedSceneVersion, markup: storedMarkup,
-  } = JSON.parse(metadata);
+    sceneVersion: storedSceneVersion, markup: storedMarkup, legacyBackground,
+  } = metadata ?? {};
   const contentType = storedType === undefined ? pngType : storedType;
   const calibration = readCalibration(storedCalibration);
   if (!calibration || !extensions.has(contentType)
-    || (revision === defaultRevision ? contentType !== pngType : !isRevisionId(revision))
-    || (storedSceneVersion !== undefined && !isRevisionId(storedSceneVersion))) {
+    || (revision === defaultRevision ? !defaultFile || contentType !== pngType : !isRevisionId(revision))
+    || (legacyBackground !== undefined && legacyBackground !== true)
+    || (storedSceneVersion !== undefined && storedSceneVersion !== defaultSceneVersion && !isRevisionId(storedSceneVersion))) {
     throw new Error('Invalid saved scene map');
   }
   const gridReset = storedGrid === undefined ? initialGrid : readGridReset(storedGrid);
@@ -317,7 +328,7 @@ export async function loadSceneMap(directory, defaultFile, defaultBounds, gridSi
   const sceneVersion = storedSceneVersion ?? defaultSceneVersion;
   const background = await loadBackground(revision === defaultRevision
     ? defaultFile
-    : join(directory, `${revision}.${extensions.get(contentType)}`), contentType);
+    : backgroundPath(directory, { revision, contentType }), contentType);
   const { legacyPng, ...savedBackground } = background;
   let selectedCell;
   if (storedCell !== undefined) {
@@ -347,6 +358,7 @@ export async function loadSceneMap(directory, defaultFile, defaultBounds, gridSi
   return {
     revision, sceneVersion, calibration, bounds, selectedCell, gridReset, backgroundReset,
     markup, artwork: sceneMarkupArtwork(markup), ...savedBackground,
+    legacyBackground: revision !== defaultRevision && (legacy || legacyBackground) ? true : undefined,
   };
 }
 
@@ -361,47 +373,17 @@ function readBounds(value, required) {
   return { minX, minY, maxX, maxY };
 }
 
-export async function saveSceneMap(
-  directory, previous, calibration, selectedCell, background, geometry, markup = previous.markup ?? emptySceneMarkup(),
-) {
-  const resets = geometry ?? readEditorGeometry({}, previous, calibration, background);
-  if (!resets) throw new Error('Invalid scene reset geometry');
+export function prepareSceneMap(previous, calibration, selectedCell, background, resets, markup) {
   const revision = background ? randomUUID() : previous.revision;
-  const sceneVersion = randomUUID();
-  const bounds = expandBounds(previous.bounds, calibration);
   const { image, pixels, contentType } = background ?? previous;
-  const metadata = { revision, sceneVersion, calibration, bounds, selectedCell, contentType, ...resets, markup };
-  const artwork = sceneMarkupArtwork(markup);
-  const imagePath = join(directory, `${revision}.${extensions.get(contentType)}`);
-  const metadataPath = join(directory, 'scene-map.json');
-  const temporaryMetadata = join(directory, `${randomUUID()}.tmp`);
-  const created = [];
-  async function writeNew(path, data) {
-    const file = await open(path, 'wx');
-    created.push(path);
-    try {
-      await file.writeFile(data);
-      await file.sync();
-    } finally {
-      await file.close();
-    }
-  }
+  return {
+    revision, sceneVersion: randomUUID(), calibration, bounds: expandBounds(previous.bounds, calibration),
+    selectedCell, contentType, ...resets, markup, image, pixels, artwork: sceneMarkupArtwork(markup),
+    legacyBackground: background ? undefined : previous.legacyBackground,
+  };
+}
 
-  await mkdir(directory, { recursive: true });
-  try {
-    if (background) await writeNew(imagePath, image);
-    await writeNew(temporaryMetadata, JSON.stringify(metadata));
-    // The metadata rename commits the scene geometry and the reference to the complete image.
-    await rename(temporaryMetadata, metadataPath);
-  } catch (error) {
-    await Promise.allSettled(created.map((path) => rm(path, { force: true })));
-    throw error;
-  }
-
-  if (background && previous.revision !== defaultRevision) {
-    rm(join(directory, `${previous.revision}.${extensions.get(previous.contentType)}`), { force: true }).catch((error) => {
-      console.error('Could not remove the previous scene background:', error);
-    });
-  }
-  return { ...metadata, image, pixels, artwork };
+export function obsoleteBackgroundPath(directory, previous) {
+  if (!previous || previous.revision === defaultRevision || previous.legacyBackground) return;
+  return backgroundPath(directory, previous);
 }

@@ -9,10 +9,13 @@ import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
 import { expandBounds, selectedCellFromAlignment } from '../shared/scene-geometry.js';
 import {
-  loadSceneMap, maximumImageBodyBytes, maximumSaveBodyBytes, readAlignment, readBackgroundUpload, readCalibration,
-  readEditorGeometry, readSelectedCell, saveSceneMap,
+  maximumImageBodyBytes, maximumSaveBodyBytes, prepareSceneMap, readAlignment, readBackgroundUpload, readCalibration,
+  readEditorGeometry, readSelectedCell,
 } from './scene-map.js';
 import { assignItemIdentities, readSceneMarkup } from './scene-markup.js';
+import {
+  createScene, isIdentifier, loadSceneCatalog, newSceneMapBase, readName, saveSceneCatalog, sceneGridSize,
+} from './scene-catalog.js';
 
 const loopback = '127.0.0.1';
 const playerPort = 3000;
@@ -27,59 +30,60 @@ const clientIndex = new URL('../dist/client/index.html', import.meta.url);
 const backgroundFile = new URL('./scenes/forest-watchtower.png', import.meta.url);
 const sceneDataDirectory = resolve(process.env.MM_SCENE_DATA_DIR || fileURLToPath(new URL('../.mm-data/', import.meta.url)));
 
-const activeScene = {
-  id: 'forest-watchtower',
-  name: 'Лесная сторожевая башня',
-  gridSize: 5,
-  tokens: [
-    { id: 'scout', name: 'Разведчик', x: 32, y: 37 },
-    { id: 'guard', name: 'Страж', x: 57, y: 38 },
-  ],
-};
-const initialSceneBounds = { minX: 0, minY: 0, maxX: 90, maxY: 60 };
 const backgroundPaths = { master: '/scene/background', player: '/player/background' };
 const players = new Map();
 const entrances = [];
 let version = 0;
-let pendingEditorOperation = Promise.resolve();
-let sceneMap;
+let sceneEpoch = 0;
+let pendingOperation = Promise.resolve();
+let catalog;
+
+function backgroundUrl(scene, role) {
+  return `/api${backgroundPaths[role]}/${scene.id}?revision=${scene.map.revision}`;
+}
+
+function sceneSnapshot({ id, name, tokens, map }, role) {
+  const { bounds, calibration, revision, artwork } = map;
+  return {
+    id, name, tokens, gridSize: sceneGridSize, bounds,
+    width: bounds.maxX - bounds.minX, height: bounds.maxY - bounds.minY,
+    calibration, backgroundRevision: revision, backgroundUrl: backgroundUrl({ id, map }, role), ...artwork,
+  };
+}
+
+function editorSnapshot(session) {
+  if (session.editing?.mode !== 'edit') return session.editing;
+  const scene = catalog.scenes.get(session.editing.sceneId);
+  const { sceneVersion, selectedCell, gridReset, backgroundReset, markup } = scene.map;
+  return {
+    mode: 'edit',
+    scene: { ...sceneSnapshot(scene, 'master'), sceneVersion, selectedCell, gridReset, backgroundReset, markup },
+  };
+}
 
 function snapshotFor(session) {
   const state = { connected: true, version };
-  if (session.role === 'player' && session.tokenId === null) {
-    return { ...state, assignment: 'pending' };
-  }
-
-  const { bounds } = sceneMap;
-  const scene = {
-    ...activeScene,
-    bounds,
-    width: bounds.maxX - bounds.minX,
-    height: bounds.maxY - bounds.minY,
-    calibration: sceneMap.calibration,
-    backgroundRevision: sceneMap.revision,
-    backgroundUrl: `/api${backgroundPaths[session.role]}?revision=${sceneMap.revision}`,
-    ...sceneMap.artwork,
-  };
+  const active = catalog.scenes.get(catalog.activeId);
   if (session.role === 'player') {
-    return { ...state, assignment: 'assigned', tokenId: session.tokenId, scene };
+    const tokenId = active.assignments.get(session.id);
+    return tokenId
+      ? { ...state, assignment: 'assigned', tokenId, scene: sceneSnapshot(active, 'player'), sceneEpoch }
+      : { ...state, assignment: 'pending' };
   }
 
-  const masterScene = { ...scene, sceneVersion: sceneMap.sceneVersion };
   return {
-    ...state,
-    scene: session.editingSceneId === activeScene.id ? {
-      ...masterScene,
-      selectedCell: sceneMap.selectedCell,
-      gridReset: sceneMap.gridReset,
-      backgroundReset: sceneMap.backgroundReset,
-      markup: sceneMap.markup,
-    } : masterScene,
-    editingSceneId: session.editingSceneId,
+    ...state, scene: sceneSnapshot(active, 'master'), sceneEpoch,
+    catalog: {
+      folders: Array.from(catalog.folders.values()),
+      scenes: Array.from(catalog.scenes.values(), (scene) => ({
+        id: scene.id, name: scene.name, folderId: scene.folderId, backgroundUrl: backgroundUrl(scene, 'master'),
+      })),
+    },
+    editing: editorSnapshot(session),
     players: Array.from(players.values(), (player) => ({
       id: player.id,
       name: player.name,
-      tokenId: player.tokenId,
+      tokenId: active.assignments.get(player.id) ?? null,
       connected: player.connections > 0,
     })),
   };
@@ -93,17 +97,13 @@ function publishSnapshots() {
   }
 }
 
-function isIdentifier(value) {
-  return typeof value === 'string' && value.length > 0 && value.length <= 128 && !/[^a-z0-9_-]/i.test(value);
-}
-
 function isMapCoordinate(value, minimum, maximum) {
   return Number.isFinite(value) && value >= minimum && value <= maximum;
 }
 
-function enqueueEditorOperation(operation) {
-  const outcome = pendingEditorOperation.then(operation);
-  pendingEditorOperation = outcome.then(() => undefined, () => undefined);
+function enqueueOperation(operation) {
+  const outcome = pendingOperation.then(operation);
+  pendingOperation = outcome.then(() => undefined, () => undefined);
   return outcome;
 }
 
@@ -113,63 +113,105 @@ function recordCommand(session, id) {
   return result;
 }
 
+function matchesEditor(session, { sceneId, draftId }) {
+  const { editing } = session;
+  return editing?.mode === 'edit'
+    ? draftId === undefined && editing.sceneId === sceneId
+    : editing?.mode === 'create' && sceneId === undefined && editing.draftId === draftId;
+}
+
+async function persistCatalog(next, background, previous) {
+  try {
+    await saveSceneCatalog(sceneDataDirectory, next, background, previous);
+  } catch (error) {
+    console.error('Could not save the scene catalog:', error);
+    return false;
+  }
+  return true;
+}
+
+async function applyCatalogCommand(session, command) {
+  switch (command.type) {
+    case 'create-folder': {
+      const name = readName(command.name);
+      if (!name) return 'Укажите название папки';
+      const id = randomUUID();
+      const next = { ...catalog, folders: new Map(catalog.folders).set(id, { id, name }) };
+      if (!await persistCatalog(next)) return 'Не удалось сохранить папку';
+      catalog = next;
+      return;
+    }
+    case 'select-scene': {
+      if (!catalog.scenes.has(command.sceneId)) return 'Сцена не найдена';
+      if (command.sceneId === catalog.activeId) return;
+      const next = { ...catalog, activeId: command.sceneId };
+      if (!await persistCatalog(next)) return 'Не удалось переключить сцену';
+      catalog = next;
+      sceneEpoch += 1;
+      return;
+    }
+    case 'enter-edit':
+      if (!catalog.scenes.has(command.sceneId)) return 'Сцена не найдена';
+      session.editing = { mode: 'edit', sceneId: command.sceneId };
+      return;
+    case 'enter-create':
+      if (!isIdentifier(command.draftId)) return 'Некорректный черновик сцены';
+      if (command.folderId !== null && !catalog.folders.has(command.folderId)) return 'Папка не найдена';
+      session.editing = { mode: 'create', draftId: command.draftId, folderId: command.folderId };
+      return;
+    case 'exit-edit':
+      if (!matchesEditor(session, command)) return 'Откройте редактор сцены';
+      session.editing = null;
+      return;
+    default:
+      return 'Неизвестная команда';
+  }
+}
+
+function applyTableCommand(session, command) {
+  const { sceneId, x, y } = command;
+  const scene = catalog.scenes.get(catalog.activeId);
+  if (command.type === 'move') {
+    if (!isIdentifier(command.tokenId)) return 'Некорректный токен';
+    if (session.role === 'player' && scene.assignments.get(session.id) !== command.tokenId) {
+      return 'Можно перемещать только свой токен';
+    }
+  }
+  if (sceneId !== catalog.activeId || command.sceneEpoch !== sceneEpoch) return 'Активная сцена изменилась';
+  const { minX, minY, maxX, maxY } = scene.map.bounds;
+  if (!isMapCoordinate(x, minX, maxX) || !isMapCoordinate(y, minY, maxY)) return 'Координаты за пределами карты';
+  if (command.type === 'place-player') {
+    const player = players.get(command.playerId);
+    if (!player) return 'Игрок не найден';
+    if (scene.assignments.has(player.id)) return;
+    const id = randomUUID();
+    scene.tokens.push({ id, name: player.name, x, y });
+    scene.assignments.set(player.id, id);
+    return;
+  }
+  const token = scene.tokens.find(({ id }) => id === command.tokenId);
+  if (!token) return 'Токен не найден';
+  Object.assign(token, { x, y });
+}
+
 function processCommand(session, command, acknowledge) {
-  const reject = (error) => acknowledge({ ok: false, error });
-  if (!isIdentifier(command?.id)) return reject('Некорректная команда');
-
-  if (command.type === 'enter-edit' || command.type === 'exit-edit') {
-    if (session.role !== 'master') return reject('Редактировать сцену может только мастер');
-    if (command.sceneId !== activeScene.id) return reject('Сцена не найдена');
-    return enqueueEditorOperation(() => {
-      const saved = session.results.get(command.id);
-      if (saved) return acknowledge(saved);
-
-      session.editingSceneId = command.type === 'enter-edit' ? activeScene.id : null;
-      acknowledge(recordCommand(session, command.id));
-      publishSnapshots();
-    });
+  if (!isIdentifier(command?.id)) return acknowledge({ ok: false, error: 'Некорректная команда' });
+  if (session.role === 'player' && command.type !== 'move') {
+    const error = command.type === 'place-player'
+      ? 'Размещать токены может только мастер'
+      : 'Редактировать каталог может только мастер';
+    return acknowledge({ ok: false, error });
   }
-
-  if (!isIdentifier(command.tokenId)) return reject('Некорректная команда');
-  if (command.type === 'assign') {
-    if (session.role !== 'master') return reject('Назначать токены может только мастер');
-    if (!isIdentifier(command.playerId)) return reject('Некорректный игрок');
-  } else if (command.type === 'move') {
-    if (session.role !== 'player') return reject('Перемещать токен может назначенный игрок');
-  } else {
-    return reject('Неизвестная команда');
-  }
-
-  function applyGameCommand() {
-    // Each session represents one participant for the lifetime of the host.
+  return enqueueOperation(async () => {
     const saved = session.results.get(command.id);
     if (saved) return acknowledge(saved);
-
-    if (command.type === 'assign') {
-      const player = players.get(command.playerId);
-      if (!player) return reject('Игрок не найден');
-      if (!activeScene.tokens.some(({ id }) => id === command.tokenId)) return reject('Токен не найден');
-      if (Array.from(players.values()).some((other) => other !== player && other.tokenId === command.tokenId)) {
-        return reject('Токен уже назначен другому игроку');
-      }
-      player.tokenId = command.tokenId;
-    } else {
-      if (session.tokenId !== command.tokenId) return reject('Можно перемещать только свой токен');
-      const { minX, minY, maxX, maxY } = sceneMap.bounds;
-      if (!isMapCoordinate(command.x, minX, maxX) || !isMapCoordinate(command.y, minY, maxY)) {
-        return reject('Координаты за пределами карты');
-      }
-      const token = activeScene.tokens.find(({ id }) => id === command.tokenId);
-      token.x = command.x;
-      token.y = command.y;
-    }
-
+    const error = command.type === 'move' || command.type === 'place-player'
+      ? applyTableCommand(session, command)
+      : await applyCatalogCommand(session, command);
+    if (error) return acknowledge({ ok: false, error });
     acknowledge(recordCommand(session, command.id));
     publishSnapshots();
-  }
-
-  if (session.role === 'master') return enqueueEditorOperation(applyGameCommand);
-  return applyGameCommand();
+  });
 }
 
 function sourceError(headers, authority, origin) {
@@ -182,6 +224,28 @@ function sourceError(headers, authority, origin) {
 function invalidFetchSite(headers) {
   const fetchSite = headers['sec-fetch-site'];
   return fetchSite !== undefined && fetchSite !== 'same-origin' && fetchSite !== 'none';
+}
+
+function editorTargetError(session, command) {
+  const { sceneId, draftId } = command ?? {};
+  if (draftId === undefined) {
+    if (!catalog.scenes.has(sceneId)) return { status: 404, error: 'Сцена не найдена' };
+  } else if (sceneId !== undefined || !isIdentifier(draftId)) {
+    return { status: 400, error: 'Некорректная команда' };
+  }
+  if (!matchesEditor(session, command)) return { status: 403, error: 'Откройте редактор сцены' };
+  const { folderId } = session.editing;
+  if (session.editing.mode === 'create' && folderId !== null && !catalog.folders.has(folderId)) {
+    return { status: 404, error: 'Папка не найдена' };
+  }
+}
+
+function matchesBackground(request, etag) {
+  const tags = request.headers['if-none-match']?.split(',');
+  return tags?.some((tag) => {
+    const value = tag.trim();
+    return value === '*' || value === etag || value === `W/${etag}`;
+  });
 }
 
 function createEntrance({ hostname, port, role, index }) {
@@ -277,7 +341,7 @@ function createEntrance({ hostname, port, role, index }) {
     if (!getSession(request)) {
       const credential = randomBytes(32).toString('base64url');
       sessions.set(credential, {
-        id: randomUUID(), role, tokenId: null, connections: 0, results: new Map(), editingSceneId: null,
+        id: randomUUID(), role, connections: 0, results: new Map(), editing: null,
       });
       reply.setCookie(cookieName, credential, { path: '/', httpOnly: true, sameSite: 'strict' });
     }
@@ -297,27 +361,28 @@ function createEntrance({ hostname, port, role, index }) {
 
     api.get('/session', async (request) => snapshotFor(getSession(request)));
 
-    api.get(backgroundPaths[role], async (request, reply) => {
-      if (role === 'player' && getSession(request).tokenId === null) {
-        return reply.code(403).send({ error: 'Assignment required' });
+    api.get(`${backgroundPaths[role]}/:sceneId`, async (request, reply) => {
+      const { sceneId } = request.params;
+      const scene = catalog.scenes.get(sceneId);
+      if (role === 'player' && (sceneId !== catalog.activeId || !scene.assignments.has(getSession(request).id))) {
+        return reply.code(403).send({ error: 'Active scene assignment required' });
       }
       const { revision } = request.query;
-      if (revision !== undefined && revision !== sceneMap.revision) {
+      if (!scene || revision !== scene.map.revision) {
         return reply.code(404).send({ error: 'Background revision not found' });
       }
-      return reply.type(sceneMap.contentType).send(sceneMap.image);
+      const etag = `"${sceneId}-${revision}"`;
+      reply.headers({ 'Cache-Control': 'private, no-cache', ETag: etag });
+      if (matchesBackground(request, etag)) return reply.code(304).send();
+      return reply.type(scene.map.contentType).send(scene.map.image);
     });
 
     if (role === 'master') {
       api.post('/scene/background/inspect', { bodyLimit: maximumImageBodyBytes }, async (request, reply) => {
         const session = getSession(request);
-        if (request.body?.sceneId !== activeScene.id) {
-          return reply.code(400).send({ ok: false, error: 'Сцена не найдена' });
-        }
-        return enqueueEditorOperation(async () => {
-          if (session.editingSceneId !== activeScene.id) {
-            return reply.code(403).send({ ok: false, error: 'Откройте редактор сцены' });
-          }
+        return enqueueOperation(async () => {
+          const failure = editorTargetError(session, request.body);
+          if (failure) return reply.code(failure.status).send({ ok: false, error: failure.error });
           const background = await readBackgroundUpload(request.body.image);
           if ('error' in background) return reply.code(400).send({ ok: false, error: background.error });
           const { pixels, contentType } = background;
@@ -328,64 +393,67 @@ function createEntrance({ hostname, port, role, index }) {
       api.post('/scene/save', { bodyLimit: maximumSaveBodyBytes }, async (request, reply) => {
         const command = request.body;
         const session = getSession(request);
-        if (!isIdentifier(command?.id) || command.sceneId !== activeScene.id) {
+        if (!isIdentifier(command?.id)) {
           return reply.code(400).send({ ok: false, error: 'Некорректная команда' });
         }
 
-        return enqueueEditorOperation(async () => {
+        return enqueueOperation(async () => {
           const saved = session.results.get(command.id);
           if (saved) return saved;
-          if (session.editingSceneId !== activeScene.id) {
-            return reply.code(403).send({ ok: false, error: 'Откройте редактор сцены' });
-          }
+          const failure = editorTargetError(session, command);
+          if (failure) return reply.code(failure.status).send({ ok: false, error: failure.error });
+
+          const scene = catalog.scenes.get(command.sceneId);
+          const name = command.name === undefined ? scene?.name : readName(command.name);
+          if (!name) return reply.code(400).send({ ok: false, error: 'Укажите название сцены' });
 
           const calibration = readCalibration(command.calibration);
           if (!calibration) return reply.code(400).send({ ok: false, error: 'Некорректная калибровка карты' });
 
-          if (typeof command.baseSceneVersion !== 'string') {
-            return reply.code(400).send({ ok: false, error: 'Не указана версия состояния сцены' });
-          }
-          if (command.baseSceneVersion !== sceneMap.sceneVersion) {
-            return reply.code(409).send({ ok: false, error: 'Сцена изменилась. Откройте редактор заново' });
-          }
-          if (command.image === undefined || command.baseRevision !== undefined) {
-            if (typeof command.baseRevision !== 'string') {
-              return reply.code(400).send({ ok: false, error: 'Не указана версия фона сцены' });
+          if (scene) {
+            if (typeof command.baseSceneVersion !== 'string' || typeof command.baseRevision !== 'string') {
+              return reply.code(400).send({ ok: false, error: 'Не указана версия состояния или фона сцены' });
             }
-            if (command.baseRevision !== sceneMap.revision) {
-              return reply.code(409).send({ ok: false, error: 'Фон сцены изменился. Откройте редактор заново' });
+            if (command.baseSceneVersion !== scene.map.sceneVersion || command.baseRevision !== scene.map.revision) {
+              return reply.code(409).send({ ok: false, error: 'Сцена изменилась. Откройте редактор заново' });
             }
+          } else if (command.image === undefined) {
+            return reply.code(400).send({ ok: false, error: 'Выберите изображение для новой сцены' });
           }
-
-          const draft = readSceneMarkup(command.markup, expandBounds(sceneMap.bounds, calibration));
-          if (!draft) return reply.code(400).send({ ok: false, error: 'Некорректная разметка сцены' });
 
           const background = command.image === undefined ? undefined : await readBackgroundUpload(command.image);
           if (background && 'error' in background) return reply.code(400).send({ ok: false, error: background.error });
-          const { pixels } = background ?? sceneMap;
+          const previous = scene?.map ?? newSceneMapBase(background);
+          const draft = readSceneMarkup(command.markup, expandBounds(previous.bounds, calibration));
+          if (!draft) return reply.code(400).send({ ok: false, error: 'Некорректная разметка сцены' });
+          const { pixels } = background ?? previous;
           let selectedCell;
           if (command.selectedCell !== undefined) {
             if (command.alignment !== undefined) {
               return reply.code(400).send({ ok: false, error: 'Некорректная подгонка сетки' });
             }
-            selectedCell = readSelectedCell(command.selectedCell, activeScene.gridSize);
+            selectedCell = readSelectedCell(command.selectedCell, sceneGridSize);
           } else if (command.alignment !== undefined) {
             const alignment = readAlignment(command.alignment, pixels);
-            selectedCell = alignment && selectedCellFromAlignment(alignment, calibration, pixels, activeScene.gridSize);
+            selectedCell = alignment && selectedCellFromAlignment(alignment, calibration, pixels, sceneGridSize);
           }
           if (selectedCell === null) {
             return reply.code(400).send({ ok: false, error: 'Некорректная подгонка сетки' });
           }
-          const geometry = readEditorGeometry(command, sceneMap, calibration, background);
+          const geometry = readEditorGeometry(command, previous, calibration, background);
           if (!geometry) return reply.code(400).send({ ok: false, error: 'Некорректные данные для сброса карты' });
-          const markup = assignItemIdentities(draft, sceneMap.markup.items, activeScene.tokens);
+          const markup = assignItemIdentities(draft, previous.markup.items, scene?.tokens ?? []);
+          const map = prepareSceneMap(previous, calibration, selectedCell, background, geometry, markup);
+          const updated = scene
+            ? { ...scene, name, map }
+            : createScene({ id: randomUUID(), name, folderId: session.editing.folderId }, map);
+          const next = { ...catalog, scenes: new Map(catalog.scenes).set(updated.id, updated) };
 
-          try {
-            sceneMap = await saveSceneMap(sceneDataDirectory, sceneMap, calibration, selectedCell, background, geometry, markup);
-          } catch (error) {
-            console.error('Could not save the scene map:', error);
+          if (!await persistCatalog(next, background && map, scene?.map)) {
             return reply.code(500).send({ ok: false, error: 'Не удалось сохранить карту' });
           }
+          catalog = next;
+          if (!scene) session.editing = null;
           const result = recordCommand(session, command.id);
           reply.send(result);
           publishSnapshots();
@@ -398,11 +466,11 @@ function createEntrance({ hostname, port, role, index }) {
   return { app, io, origin };
 }
 
-const [index, savedSceneMap] = await Promise.all([
+const [index, savedCatalog] = await Promise.all([
   readFile(clientIndex),
-  loadSceneMap(sceneDataDirectory, backgroundFile, initialSceneBounds, activeScene.gridSize),
+  loadSceneCatalog(sceneDataDirectory, backgroundFile),
 ]);
-sceneMap = savedSceneMap;
+catalog = savedCatalog;
 const player = createEntrance({ hostname: playerIp ?? 'localhost', port: playerPort, role: 'player', index });
 const master = createEntrance({ hostname: 'localhost', port: masterPort, role: 'master', index });
 entrances.push(player, master);

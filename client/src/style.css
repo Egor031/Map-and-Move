@@ -44,7 +44,9 @@ body {
 }
 
 .scene-name {
+  min-width: 0;
   margin-inline-start: auto;
+  overflow-wrap: anywhere;
 }
 
 .command-error {
@@ -492,7 +494,68 @@ body {
 
 .scene-catalog {
   position: relative;
-  margin-bottom: 1.15rem;
+  z-index: 4;
+}
+
+.catalog-panel {
+  box-sizing: border-box;
+  position: absolute;
+  top: calc(100% + 0.6rem);
+  inset-inline-start: 0;
+  display: grid;
+  gap: 0.6rem;
+  width: min(22rem, calc(100vw - 2rem));
+  max-height: 65dvh;
+  overflow: auto;
+  padding: 0.65rem;
+  border: 1px solid #535962;
+  border-radius: 0.45rem;
+  background: #181a1d;
+  box-shadow: 0 8px 20px #000b;
+}
+
+.catalog-actions,
+.catalog-location {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.catalog-location span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.catalog-list {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.catalog-folder-form,
+.catalog-folder-form label,
+.scene-title-field {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.875rem;
+}
+
+.catalog-folder-form input,
+.scene-title-field input {
+  min-width: 0;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid #535962;
+  border-radius: 0.3rem;
+  background: #24282c;
+  color: inherit;
+  font: inherit;
+}
+
+.scene-title-field {
+  margin-bottom: 0.75rem;
 }
 
 .scene-entry,
@@ -512,20 +575,52 @@ body {
 .scene-entry,
 .scene-context {
   width: 100%;
-  margin-top: 0.4rem;
   text-align: start;
 }
 
 .scene-entry {
-  border-color: #557368;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.scene-entry span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.scene-entry small {
+  margin-inline-start: auto;
+  color: #b6eedb;
+  white-space: nowrap;
+}
+
+.scene-entry[aria-current="true"] {
+  border-color: #76c3a9;
+  background: #245247;
+}
+
+.catalog-preview {
+  flex: none;
+  width: 3.2rem;
+  height: 2rem;
+  border-radius: 0.2rem;
+  object-fit: cover;
+  background: #101113;
+}
+
+.catalog-folder-icon {
+  flex: none;
+  width: 1.15rem;
+  height: 0.85rem;
+  margin-inline: 1.025rem;
+  border-radius: 0.15rem;
+  background: #ceb273;
 }
 
 .scene-context {
-  position: absolute;
-  z-index: 1;
-  left: 0;
-  top: 100%;
-  box-shadow: 0 4px 12px #000b;
+  margin-top: 0.25rem;
+  background: #323941;
 }
 
 .primary-button,
@@ -556,6 +651,17 @@ button:disabled {
   border-top: 1px solid #34383e;
 }
 
+.player-list li[data-draggable="true"] {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.player-list li[data-dragging="true"] {
+  cursor: grabbing;
+  color: #a7dfca;
+}
+
 .player-heading {
   display: flex;
   flex-wrap: wrap;
@@ -564,19 +670,9 @@ button:disabled {
   gap: 0.2rem 0.5rem;
 }
 
-.player-heading small {
+.player-heading small,
+.player-placement {
   color: #b6bec7;
-}
-
-.players select {
-  width: 100%;
-  margin-top: 0.4rem;
-  padding: 0.35rem 0.45rem;
-  border: 1px solid #535962;
-  border-radius: 0.3rem;
-  background: #24282c;
-  font: inherit;
-  font-size: 0.875rem;
 }
 
 .scene-settings form {
@@ -639,6 +735,20 @@ button:disabled {
 }
 
 @media (max-width: 42rem) {
+  .table-header {
+    position: relative;
+    z-index: 4;
+  }
+
+  .scene-catalog {
+    position: static;
+  }
+
+  .catalog-panel {
+    top: calc(100% + 0.3rem);
+    inset-inline-start: 1rem;
+  }
+
   .with-master-tools,
   .with-editor {
     grid-template-columns: minmax(0, 1fr);

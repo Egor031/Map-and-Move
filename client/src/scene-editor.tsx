@@ -6,16 +6,17 @@ import {
   type SelectedCell, type Size,
 } from '../../shared/scene-geometry.js';
 import type { SceneMarkup } from '../../shared/scene-markup.js';
+import {
+  backgroundFileError, backgroundFileTypes, inspectBackground, type CheckedBackground, type ImageUpload,
+} from './scene-background';
 import { SceneMap, type GridPreview, type Scene } from './scene-map';
 import { useMarkupEditor, type MarkupTool } from './scene-markup-editor';
 
-const maximumFileSize = 12 * 1024 * 1024;
 const displayNumber = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
 const viewportPadding = 24;
+const newSceneReference = { x: 0, y: 0, width: 90, height: 60 };
+const emptyBounds = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
 
-export type ImageUpload = { base64: string };
-type Upload = { image: ImageUpload; url: string; pixels: Size };
-type Inspection = { ok: true; pixels: Size; contentType: string } | { ok: false; error: string };
 type LoadedImage = Size & { url: string };
 type GridDrag = {
   pointerId: number;
@@ -87,36 +88,41 @@ function viewAfterFit(view: Bounds, current: Calibration, fitted: Calibration): 
   };
 }
 
-function readImage(file: File) {
-  return new Promise<ImageUpload>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const data = String(reader.result);
-      resolve({ base64: data.slice(data.indexOf(',') + 1) });
-    };
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
-
 function pointsMatch(first: Position, second: Position) {
   return first.x === second.x && first.y === second.y;
 }
 
 export type SceneSave = {
   calibration: Calibration;
-  baseRevision: string;
-  baseSceneVersion: string;
+  baseRevision?: string;
+  baseSceneVersion?: string;
   markup: SceneMarkup;
   gridReset: GridTransform;
   selectedCell?: SelectedCell;
   image?: ImageUpload;
+  name?: string;
 };
 
 export type EditableScene = Scene & { sceneVersion: string; markup: SceneMarkup };
 
-export function SceneEditor({ scene, busy, onClose, onSave, createId }: {
-  scene: EditableScene;
+export type NewScene = { draftId: string; name: string; upload: CheckedBackground };
+
+function draftScene({ draftId, name, upload }: NewScene) {
+  const calibration = placeBackground(newSceneReference, upload.pixels, initialGrid);
+  return {
+    id: draftId, name, calibration,
+    bounds: expandBounds(emptyBounds, calibration),
+    gridSize: 5, tokens: [], barrierArtwork: [], itemArtwork: [],
+    backgroundUrl: '', backgroundRevision: '', sceneVersion: '',
+    markup: { nodes: [], barriers: [], areas: [], items: [] },
+    gridReset: initialGrid,
+    backgroundReset: calibration,
+  } satisfies EditableScene;
+}
+
+export function SceneEditor({ scene: savedScene, creation, busy, onClose, onSave, createId }: (
+  { scene: EditableScene; creation?: undefined } | { scene?: undefined; creation: NewScene }
+) & {
   busy: boolean;
   onClose: () => void;
   onSave: (save: SceneSave) => void;
@@ -128,16 +134,18 @@ export function SceneEditor({ scene, busy, onClose, onSave, createId }: {
   const viewport = useRef<HTMLDivElement>(null);
   const scroll = useRef({ left: 0, top: 0, extraLeft: 0, extraTop: 0 });
   const inspection = useRef<AbortController | null>(null);
+  const [initialScene] = useState<EditableScene>(() => savedScene ?? draftScene(creation!));
+  const scene = savedScene ?? initialScene;
   const [background] = useState(() => ({
-    url: scene.backgroundUrl,
-    revision: scene.backgroundRevision,
-    sceneVersion: scene.sceneVersion,
-    markup: scene.markup,
-    calibration: scene.calibration,
-    cell: scene.selectedCell,
-    view: scene.bounds,
-    gridReset: scene.gridReset ?? initialGrid,
-    backgroundReset: scene.backgroundReset,
+    url: initialScene.backgroundUrl,
+    revision: initialScene.backgroundRevision,
+    sceneVersion: initialScene.sceneVersion,
+    markup: initialScene.markup,
+    calibration: initialScene.calibration,
+    cell: initialScene.selectedCell,
+    view: initialScene.bounds,
+    gridReset: initialScene.gridReset ?? initialGrid,
+    backgroundReset: initialScene.backgroundReset,
   }));
   const [draft, setDraft] = useState<Draft>(background);
   const [resizePreview, setResizePreview] = useState<Calibration>();
@@ -145,15 +153,22 @@ export function SceneEditor({ scene, busy, onClose, onSave, createId }: {
   const [first, setFirst] = useState<Position>();
   const [tentative, setTentative] = useState<Draft>();
   const [selectionError, setSelectionError] = useState<string>();
-  const [upload, setUpload] = useState<Upload>();
+  const [replacement, setReplacement] = useState<CheckedBackground>();
+  const [blobUrl, setBlobUrl] = useState<{ blob: Blob; url: string }>();
   const [fileError, setFileError] = useState<string>();
   const [checking, setChecking] = useState(false);
   const [loaded, setLoaded] = useState<LoadedImage>();
   const [tool, setTool] = useState<MarkupTool>('background');
+  const [name, setName] = useState(scene.name);
+  const upload = replacement ?? creation?.upload;
+  const blob = upload?.blob;
 
   useEffect(() => {
-    if (upload) return () => URL.revokeObjectURL(upload.url);
-  }, [upload]);
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    setBlobUrl({ blob, url });
+    return () => URL.revokeObjectURL(url);
+  }, [blob]);
   useEffect(() => () => {
     inspection.current?.abort();
     inspection.current = null;
@@ -168,7 +183,7 @@ export function SceneEditor({ scene, busy, onClose, onSave, createId }: {
     return () => observer.disconnect();
   }, []);
 
-  const url = upload?.url ?? background.url;
+  const url = blob ? (blobUrl?.blob === blob ? blobUrl.url : undefined) : background.url;
   const image = loaded?.url === url ? loaded : undefined;
   const calibrating = tool === 'background';
   const { cell, calibration, gridReset, backgroundReset } = draft;
@@ -176,7 +191,10 @@ export function SceneEditor({ scene, busy, onClose, onSave, createId }: {
   const view = tentative?.view ?? draft.view;
   const previewCell = tentative?.cell ?? cell;
   const gridSize = scene.gridSize;
-  const backgroundBounds = expandBounds(scene.bounds, preview);
+  const originalBounds = creation && replacement
+    ? expandBounds(emptyBounds, placeBackground(newSceneReference, replacement.pixels, initialGrid))
+    : scene.bounds;
+  const backgroundBounds = expandBounds(originalBounds, preview);
   const bounds = calibrating && previewCell
     ? expandBounds(backgroundBounds, { x: previewCell.x, y: previewCell.y, width: gridSize, height: gridSize })
     : backgroundBounds;
@@ -230,7 +248,7 @@ export function SceneEditor({ scene, busy, onClose, onSave, createId }: {
   } : undefined;
   const gesturing = gridDrag.current !== null || resizeDrag.current !== null;
   const stale = background.sceneVersion !== scene.sceneVersion;
-  const canSave = canEdit && changed && !stale && !first && !gesturing && !markings.pending;
+  const canSave = canEdit && changed && (!creation || name.trim()) && !stale && !first && !gesturing && !markings.pending;
 
   function reframeGrid(fitted: Calibration): Draft | undefined {
     const reset = gridAfterFit(gridReset, calibration, fitted);
@@ -353,7 +371,7 @@ export function SceneEditor({ scene, busy, onClose, onSave, createId }: {
 
   function restoreSavedDraft() {
     resetSelection();
-    setUpload(undefined);
+    setReplacement(undefined);
     setDraft(background);
   }
 
@@ -368,10 +386,11 @@ export function SceneEditor({ scene, busy, onClose, onSave, createId }: {
     if (!file) return;
     inspection.current?.abort();
 
-    if (file.size === 0 || file.size > maximumFileSize) {
+    const problem = backgroundFileError(file);
+    if (problem) {
       inspection.current = null;
       setChecking(false);
-      rejectBackground('Размер файла должен быть от 1 байта до 12 МиБ');
+      rejectBackground(problem);
       return;
     }
 
@@ -381,32 +400,20 @@ export function SceneEditor({ scene, busy, onClose, onSave, createId }: {
     setFileError(undefined);
     setChecking(true);
     try {
-      const image = await readImage(file);
-      if (controller.signal.aborted) return;
-      const response = await fetch('/api/scene/background/inspect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
-        body: JSON.stringify({ sceneId: scene.id, image }),
-      });
-      const result: Inspection = await response.json();
-      if (controller.signal.aborted) return;
-      if (result.ok !== true) {
-        rejectBackground(result.error || 'Хост не подтвердил проверку изображения');
-        return;
-      }
-
-      const blob = file.slice(0, file.size, result.contentType);
-      setUpload({ image, url: URL.createObjectURL(blob), pixels: result.pixels });
-      const calibration = placeBackground(saved, result.pixels, background.gridReset);
+      const target = creation ? { draftId: creation.draftId } : { sceneId: scene.id };
+      const inspected = await inspectBackground(file, target, controller.signal);
+      setReplacement(inspected);
+      const calibration = placeBackground(creation ? newSceneReference : saved, inspected.pixels, background.gridReset);
       setDraft({
         calibration,
-        view: background.view,
+        view: creation ? expandBounds(emptyBounds, calibration) : background.view,
         gridReset: background.gridReset,
         backgroundReset: calibrationInInitialGrid(calibration, background.gridReset),
       });
-    } catch {
-      if (!controller.signal.aborted) rejectBackground('Не удалось проверить изображение');
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        rejectBackground(error instanceof Error ? error.message : 'Не удалось проверить изображение');
+      }
     } finally {
       if (inspection.current === controller) {
         inspection.current = null;
@@ -420,7 +427,7 @@ export function SceneEditor({ scene, busy, onClose, onSave, createId }: {
       rejectBackground('Размер изображения в браузере отличается от размера, определённого хостом');
       return;
     }
-    setLoaded({ url, width, height });
+    if (url) setLoaded({ url, width, height });
   }
 
   function keepBackground() {
@@ -440,8 +447,8 @@ export function SceneEditor({ scene, busy, onClose, onSave, createId }: {
           scroll.current.top = currentTarget.scrollTop;
         }}>
           <div className="editor-canvas" style={layout.canvas} {...markings.mapEvents}>
-            <SceneMap
-              scene={{ ...scene, backgroundUrl: url, calibration: preview, bounds }}
+            {url && <SceneMap
+              scene={{ ...scene, name, backgroundUrl: url, calibration: preview, bounds }}
               frameStyle={layout.frame}
               gridPreview={gridPreview}
               markupLayer={markings.layer}
@@ -483,7 +490,7 @@ export function SceneEditor({ scene, busy, onClose, onSave, createId }: {
               }}
               onImageLoad={loadImage}
               onImageError={upload && (() => rejectBackground('Браузер не смог открыть изображение'))}
-            />
+            />}
           </div>
         </div>
       </main>
@@ -493,19 +500,28 @@ export function SceneEditor({ scene, busy, onClose, onSave, createId }: {
           event.preventDefault();
           if (canSave) {
             onSave({
-              calibration, baseRevision: background.revision, baseSceneVersion: background.sceneVersion,
+              ...(creation ? { name: name.trim() } : {
+                baseRevision: background.revision, baseSceneVersion: background.sceneVersion,
+              }),
+              calibration,
               markup: markings.markup, gridReset, selectedCell: cell, image: upload?.image,
             });
           }
         }}>
+          {creation && (
+            <label className="scene-title-field">
+              Название сцены
+              <input required maxLength={128} value={name} disabled={busy} onChange={(event) => setName(event.currentTarget.value)} />
+            </label>
+          )}
           {markings.tools}
           <fieldset disabled={busy} hidden={!calibrating}>
             <legend>Фон и сетка</legend>
             <label className="background-field">
               <span>Фон (PNG, JPEG, статичный WebP)</span>
-              <input ref={input} type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" onChange={chooseFile} />
+              <input ref={input} type="file" accept={backgroundFileTypes} onChange={chooseFile} />
             </label>
-            {(upload || fileError || checking) && (
+            {(replacement || fileError || checking) && (
               <button type="button" className="secondary-button" onClick={keepBackground}>
                 Оставить прежний фон
               </button>

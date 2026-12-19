@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
+import { useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import {
   cellCorners, type Bounds, type Calibration, type GridTransform, type Position, type ResizeHandle, type SelectedCell,
 } from '../../shared/scene-geometry.js';
@@ -236,10 +236,12 @@ function SceneArtwork({ scene, onImageLoad, onImageError, interaction, gridPrevi
 }
 
 export function SceneMap({
-  scene, tokenId, busy, onMove, onImageLoad, onImageError, backgroundInteraction, gridPreview, frameStyle, markupLayer,
+  scene, tokenId, moveAny, busy, onMove, onImageLoad, onImageError,
+  backgroundInteraction, gridPreview, frameStyle, frameRef, markupLayer,
 }: {
   scene: Scene;
   tokenId?: string;
+  moveAny?: boolean;
   busy?: boolean;
   onMove?: (tokenId: string, position: Position) => void;
   onImageLoad?: (width: number, height: number) => void;
@@ -247,17 +249,19 @@ export function SceneMap({
   backgroundInteraction?: BackgroundInteraction;
   gridPreview?: GridPreview;
   frameStyle?: CSSProperties;
+  frameRef?: RefObject<HTMLDivElement | null>;
   markupLayer?: ReactNode;
 }) {
-  const frame = useRef<HTMLDivElement>(null);
+  const localFrame = useRef<HTMLDivElement>(null);
+  const frame = frameRef ?? localFrame;
   const drag = useRef<Drag | null>(null);
-  const [preview, setPreview] = useState<Position | null>(null);
+  const [preview, setPreview] = useState<(Position & { tokenId: string }) | null>(null);
   const { minX, minY, maxX, maxY } = scene.bounds;
   const width = maxX - minX;
   const height = maxY - minY;
 
   function startDrag(event: PointerEvent<HTMLSpanElement>, token: Token) {
-    if (busy || token.id !== tokenId || drag.current || event.button !== 0 || !frame.current) {
+    if (busy || (!moveAny && token.id !== tokenId) || drag.current || event.button !== 0 || !frame.current) {
       return;
     }
 
@@ -273,12 +277,13 @@ export function SceneMap({
       clientY: event.clientY,
       offset: { x: token.x - pointer.x, y: token.y - pointer.y },
     };
-    setPreview(token);
+    setPreview({ ...token, tokenId: token.id });
   }
 
   function moveDrag(event: PointerEvent<HTMLDivElement>) {
-    if (drag.current?.pointerId === event.pointerId) {
-      setPreview(dragPosition(event, drag.current, scene.bounds));
+    const active = drag.current;
+    if (active?.pointerId === event.pointerId) {
+      setPreview({ ...dragPosition(event, active, scene.bounds), tokenId: active.token.id });
     }
   }
 
@@ -339,12 +344,12 @@ export function SceneMap({
       )}
       {scene.tokens.map((token) => {
         const owned = token.id === tokenId;
-        const { x, y } = owned && preview ? preview : token;
+        const { x, y } = preview?.tokenId === token.id ? preview : token;
         return (
           <span
             key={token.id}
             className={owned ? 'scene-token own-token' : 'scene-token'}
-            data-draggable={owned && !busy}
+            data-draggable={(owned || moveAny) && !busy}
             style={{ left: `${(x - minX) / width * 100}%`, top: `${(y - minY) / height * 100}%` }}
             onPointerDown={(event) => startDrag(event, token)}
           >
